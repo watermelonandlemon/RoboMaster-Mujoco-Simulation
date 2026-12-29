@@ -434,7 +434,7 @@ class HeadlessBatchSimulator:
     def run(self):
         episode_total = len(self.scenarios) if self.scenarios is not None else self.args.episodes
         config = {
-            "simulator": "project01/main.py --headless",
+            "simulator": "main.py --headless",
             **controller_identity_metadata(self.args),
             "headless": True,
             "gui_created": False,

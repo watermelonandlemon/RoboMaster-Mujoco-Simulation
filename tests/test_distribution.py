@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from project01.scene_loader import load_scene
+import record_truth
+from scene_loader import load_scene
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,10 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_load_model_from_another_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    model = load_scene(ROOT / "project01/model.xml")
+    model = load_scene(ROOT / "model.xml")
     assert model.nmesh == 51
     assert model.camera("dart_fpv").id >= 0
     assert Path.cwd() == tmp_path
+
+
+def test_recorder_stays_inside_project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert record_truth.OUT == ROOT / "var" / "truth"
 
 
 def test_scene_with_unicode_directory_and_relative_mesh(tmp_path):

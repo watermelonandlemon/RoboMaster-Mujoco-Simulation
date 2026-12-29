@@ -15,10 +15,7 @@ import numpy as np
 
 HOST, PORT = "127.0.0.1", 18980
 TOPIC_STATE = "dart/state"
-HERE = Path(__file__).resolve()
-
-
-OUT = HERE.parents[1] / "var" / "truth"
+OUT = Path(__file__).resolve().parent / "var" / "truth"
 
 
 def box_half_extents():
