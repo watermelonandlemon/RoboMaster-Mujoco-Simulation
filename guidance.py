@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.3 视觉惯性比例导引控制器。"""
+"""v4.4 视觉惯性增广比例导引控制器。"""
 import math
 import numpy as np
 
@@ -7,7 +7,7 @@ import numpy as np
 X_AXIS = np.array([1.0, 0.0, 0.0])
 
 ALGORITHMS = {
-    "pn": "比例导引 PN（视觉惯性版）",
+    "apn": "增广比例导引 APN（视觉惯性版）",
 }
 DEFAULTS = {
     # 视觉与执行器
@@ -57,6 +57,9 @@ DEFAULTS = {
     "natural_guard_deadband_m": 0.12,
     "natural_guard_full_m": 0.25,
     "low_speed_pp_fallback_mps": 19.0,
+    "apn_accel_deadband_mps": 0.5,
+    "apn_accel_full_mps": 1.5,
+    "apn_target_accel_gain": 0.0,
     "velocity_feedback_gain": 0.0,
     # ω 来源混合：0 = 纯滤波反推（cross(r,v)/r²），1 = 纯视线差分+陀螺补偿。
     "los_rate_blend": 0.0,
@@ -272,10 +275,27 @@ class VisualGuidanceController:
         pn = _pn_acceleration(
             st["r"], st["v_rel"], st["vhat"], st["closing"], float(cfg["navigation_constant"])
         )
-        return proj(pn - gravity, st["vhat"])
+        a_t_normal = proj(st["a_t"], st["vhat"])
+        accel_gain = clamp(
+            (norm(st["v_t"]) - float(cfg.get("apn_accel_deadband_mps", 0.5)))
+            / max(
+                float(cfg.get("apn_accel_full_mps", 1.5))
+                - float(cfg.get("apn_accel_deadband_mps", 0.5)),
+                1e-6,
+            ),
+            0.0,
+            1.0,
+        )
+        accel = pn + a_t_normal * (
+            0.5
+            * float(cfg["navigation_constant"])
+            * accel_gain
+            * float(cfg.get("apn_target_accel_gain", 0.0))
+        )
+        return proj(accel - gravity, st["vhat"])
 
     def law_stack(self, st):
-        """记录比例导引基础律的输出，实际发送值另见逐拍日志。"""
+        """记录增广比例导引基础律的输出，实际发送值另见逐拍日志。"""
         return np.asarray([self._law(st)], dtype=float)
 
     def snapshot_features(self, observation, estimator, time_s, st, previous_accel=None):

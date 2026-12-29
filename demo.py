@@ -34,6 +34,18 @@ def load_result(directory):
     return final, f"命中 HIT    首次接触 {contact:.4f} s"
 
 
+def read_gain(directory):
+    """从本回合的生效配置读取增广增益。"""
+    schema = json.loads((directory / "schema.json").read_text(encoding="utf-8"))
+    if schema["version"] != "4.4" or schema["algorithm"] != "apn":
+        raise ValueError("演示需要 v4.4 APN 控制端")
+    config = schema.get("effective_controller_config")
+    gain = config.get("apn_target_accel_gain") if isinstance(config, dict) else None
+    if type(gain) not in (float, int) or not math.isfinite(gain):
+        raise ValueError("缺少有效的 APN 增广增益")
+    return float(gain)
+
+
 def read_activity(directory, last_frame):
     """按控制拍统计实际分支。诊断列也会在回退时写入，不能用于计数。"""
     audit = directory / "tick_audit_v1.jsonl"
@@ -43,7 +55,7 @@ def read_activity(directory, last_frame):
         raise ValueError("控制拍记录缺失或顺序错误")
     executed = fallback = 0
     for row in ticks:
-        if row["algorithm"] != "pn" or type(row["low_speed_pp_fallback"]) is not bool:
+        if row["algorithm"] != "apn" or type(row["low_speed_pp_fallback"]) is not bool:
             raise ValueError("控制端版本或回退字段异常")
         if row["action_source"] == "law_executed":
             executed += 1
@@ -76,8 +88,8 @@ def run(sim, python, out):
             "sim", python, sim / "main.py", "--headless", "--episodes", "1",
             "--speed", "21.0", "--pitch", "19.537621",
             "--target-mode", "random_moving", "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.3",
-            "--controller-algorithm", "pn",
+            "--controller-entry", "active.py", "--controller-version", "v4.4",
+            "--controller-algorithm", "apn",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -89,7 +101,7 @@ def run(sim, python, out):
             "client", sys.executable, ROOT / "active.py", "--handshake", "--record-v2",
             "client", "--no-csv", "--shutdown-file", marker,
         )
-        print("v4.0 + v4.3   正在运行一个随机移动靶回合……", flush=True)
+        print("v4.0 + v4.4   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
@@ -110,6 +122,9 @@ def run(sim, python, out):
         if "fallback_zero" in (out / "sim.log").read_text(encoding="utf-8"):
             raise RuntimeError("本回合发生握手超时回退，请检查 sim.log")
         total, executed, fallback = read_activity(out / "client", final)
+        gain = read_gain(out / "client")
+        note = "（本回合增广项为零）" if gain == 0.0 else ""
+        print(f"APN 增广增益 {gain}{note}")
         print(f"共 {total} 个控制拍，执行控制律 {executed} 拍，其中低速回退 {fallback} 拍")
         return result
 

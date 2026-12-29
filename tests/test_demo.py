@@ -52,7 +52,7 @@ def test_missing_simulator(tmp_path):
 def write_audit(directory, rows):
     path = directory / "tick_audit_v1.jsonl"
     path.write_text("".join(json.dumps({
-        "frame_id": frame, "algorithm": "pn",
+        "frame_id": frame, "algorithm": "apn",
         "action_source": source, "low_speed_pp_fallback": fallback,
     }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
 
@@ -70,3 +70,24 @@ def test_invalid_audit_is_rejected(tmp_path, row):
     write_audit(tmp_path, [row])
     with pytest.raises(ValueError):
         demo.read_activity(tmp_path, 0)
+
+
+def test_demo_reads_effective_gain(tmp_path):
+    schema = {
+        "version": "4.4", "algorithm": "apn",
+        "effective_controller_config": {"apn_target_accel_gain": 0.0},
+    }
+    path = tmp_path / "schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    assert demo.read_gain(tmp_path) == 0.0
+    schema["effective_controller_config"].clear()
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    with pytest.raises(ValueError, match="增广增益"):
+        demo.read_gain(tmp_path)
+
+
+def test_demo_rejects_other_controller(tmp_path):
+    path = tmp_path / "schema.json"
+    path.write_text(json.dumps({"version": "4.3", "algorithm": "pn"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="v4.4"):
+        demo.read_gain(tmp_path)

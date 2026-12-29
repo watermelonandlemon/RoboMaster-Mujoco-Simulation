@@ -1,8 +1,8 @@
-# v4.3 运行检查
+# v4.4 运行检查
 
 ## 命中判据
 
-[首页动图](../运行效果图.gif)取自 v4.0 与 v4.3 联合运行的一个随机移动靶回合。仿真端按帧与控制端握手。仿真时间 **1.3070 s** 时，碰撞检测首次记录到 `dart_collision` 与 `dart_target_collision_1` 接触。
+[首页动图](../运行效果图.gif)取自 v4.0 与 v4.4 联合运行的一个随机移动靶回合。仿真端按帧与控制端握手。仿真时间 **1.3070 s** 时，碰撞检测首次记录到 `dart_collision` 与 `dart_target_collision_1` 接触。
 
 命中由仿真端碰撞检测判定。画面中的重叠、图像中是否检出绿色标记、控制端是否发令，都不能单独判定命中。此例仅展示一次闭环运行，无法估计总体命中率或证明某个控制器更优。
 
@@ -16,7 +16,7 @@
 
 演示程序使用仿真目录下的 `.venv` 和当前控制端的解释器。如果仿真端使用别的环境，可以追加 `--sim-python` 和该环境中 Python 可执行文件的完整路径。演示使用本机 UDP 20040～20042，单独启动图形模式使用默认端口 18980～18982。
 
-演示从 [v4.0 的仿真初值表](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/blob/v4.0/natural_hit_table.json) 选取 21.0 m/s、19.537621° 这一行，使用随机移动靶和仿真端默认种子。控制端使用 v4.3 默认配置及 NumPy 图像处理。该选择只影响演示场景，直接运行 `active.py` 时由配套仿真端决定初始条件。
+演示从 [v4.0 的仿真初值表](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/blob/v4.0/natural_hit_table.json) 选取 21.0 m/s、19.537621° 这一行，使用随机移动靶和仿真端默认种子。控制端使用 v4.4 默认配置及 NumPy 图像处理。该选择只影响演示场景，直接运行 `active.py` 时由配套仿真端决定初始条件。
 
 每次演示创建一个新的 `runs/demo_*/` 目录，终端会打印完整位置。
 
@@ -24,14 +24,17 @@
 | --- | --- |
 | `sim/summary.csv` | `hit` 为本回合结果，命中时 `contact_time_s` 为首次接触时间 |
 | `sim/truth/episode_001.csv` | 仿真端逐帧记录的状态与实际施加的 `active_*` 输入 |
+| `client/schema.json` | 控制器版本、算法和本回合生效的增广增益 |
 | `client/tick_audit_v1.jsonl` | 每个控制拍的状态、实际执行分支与发送指令 |
 | `sim.log` · `client.log` | 仿真端与控制端的启动、运行及退出信息 |
 
-### 如何核对比例导引是否执行
+### 如何核对 APN 分支与增广项
 
-首页回合共 40 帧机载图像、14 个控制拍。逐拍记录中 6 拍为 `zero_command`，8 拍为 `law_executed`。这 8 拍的 `algorithm` 均为 `pn`，`low_speed_pp_fallback` 均为 `false`。控制拍从 0 开始计数，执行比例导引的拍号为 4～8 和 10～12。
+首先查看 `client/schema.json`。演示回合的 `version` 为 `4.4`，`algorithm` 为 `apn`，`effective_controller_config.apn_target_accel_gain` 为 `0.0`。这个增益使增广项在本回合中为零。
 
-使用 v4.0 无窗口模式的默认初值另跑一回合时，10 个执行拍都进入了低速纯追踪回退。两次运行选择的控制端都是 v4.3。核对分支时请同时查看 `action_source` 和 `low_speed_pp_fallback`。回退时 `laws_v2.csv` 仍可记录比例导引的候选输出。查看最终发令请读 `sent_wrench`，实际施加的输入以仿真端的 `active_*` 字段为准。
+再查看逐拍记录。本回合有 40 帧机载图像、14 个控制拍。6 拍为 `zero_command`，8 拍为 `law_executed`。这 8 拍的 `low_speed_pp_fallback` 均为 `false`，执行拍号为 4～8 和 10～12（从 0 起算）。与 v4.3 的同场景记录逐项对照，14 拍发送指令和 40 帧仿真真值均一致。该结果只适用于本次对照。
+
+使用 v4.0 无窗口模式的默认初值另跑一回合时，10 个执行拍都进入了低速纯追踪回退。两次运行选择的控制端都是 v4.4。核对分支时请同时查看 `action_source` 和 `low_speed_pp_fallback`。回退时 `laws_v2.csv` 仍可记录增广比例导引的候选输出。查看最终发令请读 `sent_wrench`，实际施加的输入以仿真端的 `active_*` 字段为准。
 
 未命中属于正常的实验结果。若出现进程错误、记录不完整或握手超时回退，请检查日志。
 
@@ -48,7 +51,7 @@
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-版本列表应只显示 `v4.3` 和 `pn`。测试覆盖单版本入口、图像检测、视觉惯性状态、协议、仿真时钟、记录和演示结果读取。
+版本列表应只显示 `v4.4` 和 `apn`。测试覆盖单版本入口、图像检测、视觉惯性状态、协议、仿真时钟、记录和演示结果读取。
 
 ## 常见问题
 

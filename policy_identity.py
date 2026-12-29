@@ -1,10 +1,10 @@
-"""Configuration receipt for v4.3 proportional navigation. No model files are read."""
+"""Configuration receipt for v4.4 augmented proportional navigation. No model files are read."""
 
 from hashlib import sha256
 import json
 
 SCHEMA = "rm01-policy-identity-v1"
-BUILD = "RM01-v4.3"
+BUILD = "RM01-v4.4"
 
 
 def fingerprint(value):

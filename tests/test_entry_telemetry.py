@@ -24,7 +24,7 @@ import active
 @contextmanager
 def _tempdir():
     """Each synthetic run receives a unique disposable log directory."""
-    with TemporaryDirectory(prefix="v43-telemetry-") as folder:
+    with TemporaryDirectory(prefix="v44-telemetry-") as folder:
         yield Path(folder)
 
 
@@ -234,7 +234,7 @@ def test_record_laws_alone_includes_tracking_rows(tmp_path):
 
 
 @pytest.mark.parametrize("visible", [True, False])
-def test_v2_law_row_has_only_pn_columns(tmp_path, visible):
+def test_v2_law_row_has_only_apn_columns(tmp_path, visible):
     folder = tmp_path / "v2"
     result = _run(
         tmp_path,
@@ -246,7 +246,7 @@ def test_v2_law_row_has_only_pn_columns(tmp_path, visible):
         header, row = csv.reader(handle)
     assert header == [
         "scenario_id", "episode_id", "controller_id", "attempt_id", "control_tick",
-        "frame_id", "episode_frame", "sim_time_s", "law_pn_x", "law_pn_y", "law_pn_z",
+        "frame_id", "episode_frame", "sim_time_s", "law_apn_x", "law_apn_y", "law_apn_z",
     ]
     assert len(row) == len(header)
     assert row[5:7] == ["3", "3"]
@@ -290,23 +290,24 @@ def test_config_records_version_algorithm_and_backend():
         assert len(dirs) == 1
         config = json.loads((dirs[0] / "config.json").read_text(encoding="utf-8"))
         assert config["version"] == active.VERSION
-        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "pn"
+        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "apn"
         assert config["effective_controller_config"]["look_at_enable"] is False
+        assert config["effective_controller_config"]["apn_target_accel_gain"] == 0.0
         assert config["algorithm_name"] == active.ALGORITHMS[config["algorithm"]]
         assert config["input_topics"] == ["dart/image", "dart/imu"]
         assert config["forbidden_topics"] == ["dart/state", "dart/vision_gt"]
         assert config["detection_backend"] in ("opencv", "numpy")
 
 
-@pytest.mark.parametrize("selector", [("--version", "v4.3"), ("--algo", "pn")])
-def test_selector_records_v43_identity(tmp_path, selector):
+@pytest.mark.parametrize("selector", [("--version", "v4.4"), ("--algo", "apn")])
+def test_selector_records_v44_identity(tmp_path, selector):
     result = _run(tmp_path, [_imu_event(0.0)], argv=["active.py", *selector])
     assert result["exception"] is None and result["system_exit"] is None, result
     folder, = _log_dirs(tmp_path)
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == active.VERSION == "4.3"
-    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "pn"
-    assert config["algorithm_name"] == active.ALGORITHMS["pn"] == "比例导引 PN（视觉惯性版）"
+    assert config["version"] == active.VERSION == "4.4"
+    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "apn"
+    assert config["algorithm_name"] == active.ALGORITHMS["apn"] == "增广比例导引 APN（视觉惯性版）"
     assert config["input_topics"] == ["dart/image", "dart/imu"]
     assert config["forbidden_topics"] == ["dart/state", "dart/vision_gt"]
 
@@ -315,14 +316,14 @@ def test_version_listing_exits_without_creating_logs(tmp_path):
     result = _run(tmp_path, [], argv=["active.py", "--list-versions"])
     assert result["exception"] is None and result["system_exit"] == 0, result
     lines = result["stdout"].splitlines()
-    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.3", "pn"]
+    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.4", "apn"]
     assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("version, algorithm", [
     ("v4.1", "pure_pursuit"),
     ("v4.2", "lead_pursuit"),
-    ("v4.4", "apn"),
+    ("v4.3", "pn"),
     ("v4.5", "zem"),
     ("v4.6", "mpc"),
     ("v4.7", "smg"),
@@ -337,7 +338,7 @@ def test_unavailable_versions_and_algorithms_are_rejected(tmp_path, version, alg
 
 
 def test_reject_simulator_version_and_conflicting_selectors(tmp_path):
-    for args in (("--version", "v4.0"), ("--version", "v4.3", "--algo", "pn")):
+    for args in (("--version", "v4.0"), ("--version", "v4.4", "--algo", "apn")):
         result = _run(tmp_path, [], argv=["active.py", *args])
         assert result["exception"] is None and result["system_exit"] == 2, result
         assert not list(tmp_path.iterdir())

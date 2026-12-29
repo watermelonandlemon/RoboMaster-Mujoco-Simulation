@@ -29,15 +29,15 @@ def test_imu_initialization_and_integration_finite():
     assert np.isfinite(est.velocity_world).all()
     assert np.isclose(np.linalg.norm(est.velocity_world),cfg["launch_speed_mps"],atol=1e-6)
 
-def test_only_pn_is_available_and_returns_finite_wrench():
+def test_only_apn_is_available_and_returns_finite_wrench():
     cfg=dict(DEFAULTS)
     est=VisualInertialEstimator(cfg)
     obs={"bearing_body":np.array([0.98,0.1,0.12]),
          "los_rate_body":np.array([0.01,-0.02,0.0]),
          "range_m":5.0,"range_rate_mps":-10.0,"range_rate_valid":True,
          "pixel":(170,110),"bbox":(160,100,10,12)}
-    assert set(ALGORITHMS) == {"pn"}
-    controller = VisualGuidanceController("pn", cfg)
+    assert set(ALGORITHMS) == {"apn"}
+    controller = VisualGuidanceController("apn", cfg)
     wrench, _ = controller.compute(obs, est, 0.1)
     assert len(wrench) == 6
     assert np.isfinite(wrench).all()
