@@ -1,12 +1,12 @@
-# RoboMaster 飞镖 MuJoCo 仿真 · v4.1
+# RoboMaster 飞镖 MuJoCo 仿真 · v4.2
 
-**v4.1 是视觉惯性纯追踪控制端（project02）。** 下载后，包含 `active.py` 的根目录就是控制端工程。搭配 [v4.0 仿真端](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.0) 使用，两个目录分别运行，无需合并或改名。
+**v4.2 是视觉惯性前置追踪控制端（project02）。** 下载后，包含 `active.py` 的根目录就是控制端工程。搭配 [v4.0 仿真端](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.0) 使用，两个目录分别运行，无需合并或改名。
 
 ## 随机移动靶命中演示
 
-![v4.1 纯追踪命中随机移动靶，左侧为外部跟拍，右侧为机载相机与飞镖高度](运行效果图.gif)
+![v4.2 前置追踪命中随机移动靶，左侧为外部跟拍，右侧为机载相机与飞镖高度](运行效果图.gif)
 
-这个回合中，仿真端在 **1.6040 秒**记录到飞镖与靶标首次接触，判定 `hit=True`。左侧跟拍和右侧机载画面来自同一回合，顶部显示实际施加的主动控制力大小。动图已慢放，计时器显示仿真时间。单个回合仅用于演示。[查看命中判据和复现方法](docs/VALIDATION.md)
+在这个随机移动靶回合中，飞镖于仿真时间 **1.3118 秒**首次接触靶标，仿真端判定 `hit=True`。全程 14 个控制拍，其中 8 拍执行控制律，低速回退 0 拍。动图左侧为外部跟拍，右侧为同一回合的机载画面和高度曲线，顶部显示实际施加的主动控制力。此例仅用于演示。[查看命中判据和复现方法](docs/VALIDATION.md)
 
 ## 快速开始
 
@@ -32,7 +32,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe demo.py "..\RoboMaster-Mujoco-Simulation-4.0"
 ```
 
-程序会自动启动两端，运行一个无窗口回合，打印命中或未命中结果，然后退出。记录保存在控制端的 `runs/demo_*/` 下。想看实时画面请使用下面的图形模式。
+程序会自动启动两端，使用与首页动图一致的场景设置，运行一个无窗口回合。终端会显示控制拍数、低速回退次数和本次命中结果。记录保存在控制端的 `runs/demo_*/` 下。想看实时画面请使用下面的图形模式。
 
 ### 图形模式
 
@@ -50,11 +50,13 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe active.py
 ```
 
-看到 `[4.1] 纯追踪法（视觉惯性版）` 后，回到仿真面板点击「运行 Run」。控制端在终端输出状态，画面由窗口 A 显示。再跑一回合时先暂停并重置仿真。结束时在窗口 B 按 `Ctrl+C`。
+看到 `[4.2] 前置追踪法（视觉惯性版）` 后，回到仿真面板点击「运行 Run」。控制端在终端输出状态，画面由窗口 A 显示。再跑一回合时先暂停并重置仿真。结束时在窗口 B 按 `Ctrl+C`。
 
 ## 工作方式
 
-仿真端通过本机 UDP 发送 `dart/image` 和 `dart/imu`。控制端结合图像中的绿色标记、IMU 和发射初值估计运动状态，按纯追踪法计算控制指令，再发回仿真端。默认启用辅助姿态控制，帮助靶标留在相机视野内。控制端不订阅仿真真值。
+仿真端通过本机 UDP 发送 `dart/image` 和 `dart/imu`。控制端结合绿色标记、IMU 与发射初值估计运动状态，再将控制指令发回仿真端。控制端不订阅仿真真值。
+
+与 [v4.1 纯追踪](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.1) 相比，v4.2 的前置追踪还考虑靶标的估计运动。它保留低速纯追踪回退和末段修正，默认关闭辅助姿态控制。图形面板的初始设置与动图不同，可能触发回退。要复现首页场景，请使用 `demo.py`。
 
 传感器按仿真时间约 30 Hz 更新，控制端每 3 帧计算一次。默认在 `logs/` 下按启动时间保存配置与遥测。`target_not_detected` 表示该时刻未检出目标，可以结合前后记录查看整个回合。
 
@@ -65,7 +67,7 @@ py -3.12 -m venv .venv
 | [demo.py](demo.py) | 一次性运行两端并读取仿真结果 |
 | [active.py](active.py) | 启动、控制节拍与日志 |
 | [vision_imu.py](vision_imu.py) | 图像处理和视觉惯性状态估计 |
-| [guidance.py](guidance.py) | 纯追踪与辅助姿态控制 |
+| [guidance.py](guidance.py) | 前置追踪、低速回退与末段修正 |
 | [simulator_link.py](simulator_link.py) · [sensor_v2.py](sensor_v2.py) | 本机通信与传感器协议 |
 | [tests](tests/) | 控制端自动化测试 |
 

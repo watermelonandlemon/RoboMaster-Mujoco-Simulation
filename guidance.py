@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.1 视觉惯性纯追踪控制器。"""
+"""v4.2 视觉惯性前置追踪控制器。"""
 import math
 import numpy as np
 
@@ -7,7 +7,7 @@ import numpy as np
 X_AXIS = np.array([1.0, 0.0, 0.0])
 
 ALGORITHMS = {
-    "pure_pursuit": "纯追踪法（视觉惯性版）",
+    "lead_pursuit": "前置追踪法（视觉惯性版）",
 }
 DEFAULTS = {
     # 视觉与执行器
@@ -50,15 +50,22 @@ DEFAULTS = {
     "range_gate_closing_mps": 60.0,
     "gate_memory_s": 0.5,
     "acquire_warmup_ticks": 2,
+    "terminal_blend_start_m": 8.0,
+    "terminal_blend_full_m": 3.0,
+    "terminal_deadband_m": 0.05,
     "natural_guard_enable": False,
     "natural_guard_deadband_m": 0.12,
     "natural_guard_full_m": 0.25,
+    "low_speed_pp_fallback_mps": 19.0,
+    "lead_pp_deadband_mps": 1.5,
+    "lead_pp_full_mps": 2.5,
     "velocity_feedback_gain": 0.0,
     # ω 来源混合：0 = 纯滤波反推（cross(r,v)/r²），1 = 纯视线差分+陀螺补偿。
     "los_rate_blend": 0.0,
     "position_calibration_gain": 0.0,
     "pure_pursuit_gain": 2.0,
     "pure_pursuit_max_gain": 8.0,
+    "lead_max_weight": 0.25,
     "pure_pursuit_gravity_comp_gain": 1.0,  # 抵消纯追踪几何转弯的重力分量
     "gravity_world_mps2": (0.0, 0.0, -9.81),
 }
@@ -144,6 +151,29 @@ def _closest_approach_time(
     return min(candidates, key=miss_squared)
 
 
+def _intercept_time(relative_position, target_velocity, missile_speed):
+    """恒速假设下的时间估计。优先选取最早的正根。"""
+    r = np.asarray(relative_position, dtype=float)
+    vt = np.asarray(target_velocity, dtype=float)
+    a = dot(vt, vt) - missile_speed * missile_speed
+    b = 2.0 * dot(r, vt)
+    c = dot(r, r)
+    roots = []
+    if abs(a) < 1e-9:
+        if abs(b) > 1e-9:
+            t = -c / b
+            if t > 0.0:
+                roots.append(t)
+    else:
+        disc = b * b - 4.0 * a * c
+        if disc >= 0.0:
+            root = math.sqrt(disc)
+            roots.extend(t for t in ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a)) if t > 0.0)
+    if roots:
+        return clamp(min(roots), 0.02, 3.0)
+    return clamp(norm(r) / max(missile_speed, 1.0), 0.02, 3.0)
+
+
 class VisualGuidanceController:
     def __init__(self, algorithm, config=None):
         if algorithm not in ALGORITHMS:
@@ -157,6 +187,7 @@ class VisualGuidanceController:
         self._target_velocity_prev = None
         self._target_time = None
         self._last_accel_cmd = np.zeros(3)
+        self._measured_launch_speed = None
         self.last_laws = None
         self.last_features = None
         self.last_sent_world_accel = np.zeros(3)
@@ -172,6 +203,7 @@ class VisualGuidanceController:
         self._target_velocity_prev = None
         self._target_time = None
         self._last_accel_cmd = np.zeros(3)
+        self._measured_launch_speed = None
         self.last_laws = None
         self.last_features = None
         self.last_sent_world_accel = np.zeros(3)
@@ -244,26 +276,41 @@ class VisualGuidanceController:
             "a_prev": a_prev,
             "a_free": a_free,
             "zem": zem,
+            "terminal_accel": 2.0 * zem / max(t_go * t_go, 1e-6),
         }
 
     def _law(self, st):
         cfg = self.cfg
         gravity = st["gravity"]
-        gain = clamp(
+        r_xy = np.array([st["r"][0], st["r"][1], 0.0])
+        vt_xy = np.array([st["v_t"][0], st["v_t"][1], 0.0])
+        speed_xy = math.hypot(st["v_m"][0], st["v_m"][1])
+        t_int = _intercept_time(r_xy, vt_xy, speed_xy)
+        aim_rel = st["r"] + st["v_t"] * t_int - 0.5 * gravity * t_int * t_int
+        turn = float(cfg["pure_pursuit_gain"]) * max(1.0, 1.5 / max(t_int, 0.18))
+        pp_gain = clamp(
             max(float(cfg["pure_pursuit_gain"]), 2.0 * st["speed"] / max(st["distance"], 0.5)),
             float(cfg["pure_pursuit_gain"]),
             float(cfg.get("pure_pursuit_max_gain", 4.0)),
         )
-        pursuit = proj(st["los"], st["vhat"]) * (gain * st["speed"])
-        # v4.1 的飞镖飞行时间足够长，纯追踪只追瞬时视线会把重力造成的
-        # 末段高度误差留给最后几拍，随后出现明显过冲。补偿速度法向的重力
-        # 分量，仍然只使用 IMU/模型重力先验，不读取目标真值。
-        gravity_gain = float(cfg.get("pure_pursuit_gravity_comp_gain", 1.0))
-        gravity_normal = proj(-gravity, st["vhat"])
-        return pursuit + gravity_gain * gravity_normal
+        pp = proj(st["los"], st["vhat"]) * (pp_gain * st["speed"])
+        pp += float(cfg.get("pure_pursuit_gravity_comp_gain", 1.0)) * proj(-gravity, st["vhat"])
+        lead = proj(unit(aim_rel), st["vhat"]) * (turn * st["speed"])
+        target_speed = norm(st["v_t"])
+        lead_weight = clamp(
+            (target_speed - float(cfg.get("lead_pp_deadband_mps", 1.5)))
+            / max(
+                float(cfg.get("lead_pp_full_mps", 2.5))
+                - float(cfg.get("lead_pp_deadband_mps", 1.5)),
+                1e-6,
+            ),
+            0.0,
+            float(cfg.get("lead_max_weight", 0.25)),
+        )
+        return (1.0 - lead_weight) * pp + lead_weight * lead
 
     def law_stack(self, st):
-        """保留单项纯追踪输出，供诊断记录使用。"""
+        """记录前置追踪基础律的输出，实际发送值另见逐拍日志。"""
         return np.asarray([self._law(st)], dtype=float)
 
     def snapshot_features(self, observation, estimator, time_s, st, previous_accel=None):
@@ -345,6 +392,8 @@ class VisualGuidanceController:
         except (ValueError, TypeError):
             self._feature_snapshot = None
         self.last_features = self._feature_snapshot
+        if self._measured_launch_speed is None and st["speed"] > 0.5:
+            self._measured_launch_speed = float(st["speed"])
         warmup = int(self.cfg.get("acquire_warmup_ticks", 0) or 0)
         age = getattr(estimator, "acquire_age", None)
         if (
@@ -357,9 +406,38 @@ class VisualGuidanceController:
                 diagnostics["law_skipped"] = True
                 diagnostics["action_source"] = "law_skipped"
         else:
-            accel_world = self._law(st)
+            measured_launch_speed = (
+                self._measured_launch_speed
+                if self._measured_launch_speed is not None
+                else float(self.cfg.get("launch_speed_mps", 18.0))
+            )
+            if measured_launch_speed <= float(self.cfg.get("low_speed_pp_fallback_mps", 19.0)):
+                gain = clamp(
+                    max(
+                        float(self.cfg["pure_pursuit_gain"]),
+                        2.0 * st["speed"] / max(st["distance"], 0.5),
+                    ),
+                    float(self.cfg["pure_pursuit_gain"]),
+                    float(self.cfg.get("pure_pursuit_max_gain", 8.0)),
+                )
+                accel_world = proj(st["los"], st["vhat"]) * (gain * st["speed"])
+                accel_world += float(self.cfg.get("pure_pursuit_gravity_comp_gain", 1.0)) * proj(
+                    -st["gravity"], st["vhat"]
+                )
+                if diagnostics is not None:
+                    diagnostics["low_speed_pp_fallback"] = True
+            else:
+                accel_world = self._law(st)
             if diagnostics is not None:
                 diagnostics["action_source"] = "law_executed"
+            start = float(self.cfg.get("terminal_blend_start_m", 6.0))
+            full = float(self.cfg.get("terminal_blend_full_m", 2.5))
+            weight = clamp((start - st["distance"]) / max(start - full, 1e-6), 0.0, 1.0)
+            if weight > 0.0:
+                terminal = np.asarray(st["terminal_accel"], dtype=float)
+                if norm(st["zem"]) <= float(self.cfg.get("terminal_deadband_m", 0.02)):
+                    terminal = np.zeros(3)
+                accel_world = (1.0 - weight) * accel_world + weight * terminal
         if bool(self.cfg.get("natural_guard_enable", True)):
             predicted_miss = norm(st["zem"])
             deadband = float(self.cfg.get("natural_guard_deadband_m", 0.12))

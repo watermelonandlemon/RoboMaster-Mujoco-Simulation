@@ -39,7 +39,7 @@ def _make_estimator(speed=18.0, pitch=28.0, yaw=-15.0):
 
 
 def test_features_use_previous_tick_not_current_action():
-    controller = VisualGuidanceController("pure_pursuit", {})
+    controller = VisualGuidanceController("lead_pursuit", {})
     estimator = _make_estimator()
     obs = _make_obs()
     previous = np.array([3.0, 4.0, 5.0])
@@ -56,7 +56,7 @@ def test_features_use_previous_tick_not_current_action():
 
 
 def test_reset_clears_previous_action_and_snapshot():
-    controller = VisualGuidanceController("pure_pursuit", {})
+    controller = VisualGuidanceController("lead_pursuit", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.array([1.0, 2.0, 3.0]),
                        previous_valid=True)
@@ -68,7 +68,7 @@ def test_reset_clears_previous_action_and_snapshot():
 
 
 def test_fresh_episode_first_tick_uses_zero_previous():
-    controller = VisualGuidanceController("pure_pursuit", {})
+    controller = VisualGuidanceController("lead_pursuit", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.zeros(3),
                        previous_valid=False)

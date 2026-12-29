@@ -34,6 +34,25 @@ def load_result(directory):
     return final, f"命中 HIT    首次接触 {contact:.4f} s"
 
 
+def read_activity(directory, last_frame):
+    """按控制拍统计实际分支。诊断列也会在回退时写入，不能用于计数。"""
+    audit = directory / "tick_audit_v1.jsonl"
+    ticks = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    expected = range(0, last_frame + 1, 3)
+    if [row["frame_id"] for row in ticks] != list(expected):
+        raise ValueError("控制拍记录缺失或顺序错误")
+    executed = fallback = 0
+    for row in ticks:
+        if row["algorithm"] != "lead_pursuit" or type(row["low_speed_pp_fallback"]) is not bool:
+            raise ValueError("控制端版本或回退字段异常")
+        if row["action_source"] == "law_executed":
+            executed += 1
+            fallback += int(row["low_speed_pp_fallback"])
+        elif row["low_speed_pp_fallback"]:
+            raise ValueError("回退标记与执行分支不符")
+    return len(ticks), executed, fallback
+
+
 def stop(process):
     if process.poll() is None:
         process.kill()
@@ -52,11 +71,13 @@ def run(sim, python, out):
             stack.callback(stop, process)
             return process
 
+        # v4.0 natural_hit_table.json 中的一组仿真初值，保留控制端的默认回退逻辑。
         server = start(
             "sim", python, sim / "main.py", "--headless", "--episodes", "1",
+            "--speed", "21.0", "--pitch", "19.537621",
             "--target-mode", "random_moving", "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.1",
-            "--controller-algorithm", "pure_pursuit",
+            "--controller-entry", "active.py", "--controller-version", "v4.2",
+            "--controller-algorithm", "lead_pursuit",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -68,7 +89,7 @@ def run(sim, python, out):
             "client", sys.executable, ROOT / "active.py", "--handshake", "--record-v2",
             "client", "--no-csv", "--shutdown-file", marker,
         )
-        print("v4.0 + v4.1   正在运行一个随机移动靶回合……", flush=True)
+        print("v4.0 + v4.2   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
@@ -88,6 +109,8 @@ def run(sim, python, out):
             raise RuntimeError("控制端异常退出，请检查 client.log")
         if "fallback_zero" in (out / "sim.log").read_text(encoding="utf-8"):
             raise RuntimeError("本回合发生握手超时回退，请检查 sim.log")
+        total, executed, fallback = read_activity(out / "client", final)
+        print(f"共 {total} 个控制拍，执行控制律 {executed} 拍，其中低速回退 {fallback} 拍")
         return result
 
 

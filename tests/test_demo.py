@@ -1,4 +1,5 @@
-"""演示结果只取自仿真端。单元测试使用本地生成的临时 CSV。"""
+"""演示的命中判定取自仿真端，控制分支取自逐拍记录。"""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -46,3 +47,26 @@ def test_missing_simulator(tmp_path):
     )
     assert result.returncode == 2
     assert "model.xml" in result.stderr
+
+
+def write_audit(directory, rows):
+    path = directory / "tick_audit_v1.jsonl"
+    path.write_text("".join(json.dumps({
+        "frame_id": frame, "algorithm": "lead_pursuit",
+        "action_source": source, "low_speed_pp_fallback": fallback,
+    }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
+
+
+def test_demo_separates_fallback_from_base_law(tmp_path):
+    write_audit(tmp_path, [(0, "zero_command", False), (3, "law_skipped", False),
+                           (6, "law_executed", False), (9, "law_executed", True)])
+    assert demo.read_activity(tmp_path, 11) == (4, 2, 1)
+
+
+@pytest.mark.parametrize("row", [
+    (3, "law_executed", False), (0, "law_executed", "False"), (0, "law_skipped", True),
+])
+def test_invalid_audit_is_rejected(tmp_path, row):
+    write_audit(tmp_path, [row])
+    with pytest.raises(ValueError):
+        demo.read_activity(tmp_path, 0)
