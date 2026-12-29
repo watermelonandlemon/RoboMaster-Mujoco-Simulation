@@ -52,7 +52,7 @@ def test_missing_simulator(tmp_path):
 def write_audit(directory, rows):
     path = directory / "tick_audit_v1.jsonl"
     path.write_text("".join(json.dumps({
-        "frame_id": frame, "algorithm": "apn",
+        "frame_id": frame, "algorithm": "zem",
         "action_source": source, "low_speed_pp_fallback": fallback,
     }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
 
@@ -72,22 +72,17 @@ def test_invalid_audit_is_rejected(tmp_path, row):
         demo.read_activity(tmp_path, 0)
 
 
-def test_demo_reads_effective_gain(tmp_path):
-    schema = {
-        "version": "4.4", "algorithm": "apn",
-        "effective_controller_config": {"apn_target_accel_gain": 0.0},
-    }
+def test_demo_verifies_controller(tmp_path):
     path = tmp_path / "schema.json"
-    path.write_text(json.dumps(schema), encoding="utf-8")
-    assert demo.read_gain(tmp_path) == 0.0
-    schema["effective_controller_config"].clear()
-    path.write_text(json.dumps(schema), encoding="utf-8")
-    with pytest.raises(ValueError, match="增广增益"):
-        demo.read_gain(tmp_path)
+    path.write_text(json.dumps({"version": "4.5", "algorithm": "zem"}), encoding="utf-8")
+    assert demo.verify_controller(tmp_path) is None
 
 
-def test_demo_rejects_other_controller(tmp_path):
+@pytest.mark.parametrize("version, algorithm", [
+    ("4.4", "zem"), ("4.5", "apn"), ("4.4", "apn"),
+])
+def test_demo_rejects_other_controller(tmp_path, version, algorithm):
     path = tmp_path / "schema.json"
-    path.write_text(json.dumps({"version": "4.3", "algorithm": "pn"}), encoding="utf-8")
-    with pytest.raises(ValueError, match="v4.4"):
-        demo.read_gain(tmp_path)
+    path.write_text(json.dumps({"version": version, "algorithm": algorithm}), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"v4\.5"):
+        demo.verify_controller(tmp_path)
