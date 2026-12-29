@@ -224,3 +224,5 @@ __marimo__/
 /runs/
 /.idea/
 /.vscode/
+
+/logs/
