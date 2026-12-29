@@ -1,4 +1,4 @@
-# v4.5 演示画面来源
+# v4.6 演示画面来源
 
 [首页动图](../运行效果图.gif)使用 [v4.0 仿真场景及网格](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/blob/v4.0/docs/ASSETS.md) 与本版控制端运行的同一次随机移动靶回合。模型文件保留在仿真端。
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.5 视觉惯性零控脱靶量控制器。"""
+"""v4.6 视觉惯性有限时域线性 MPC 控制器。"""
 import math
 import numpy as np
 
@@ -7,7 +7,7 @@ import numpy as np
 X_AXIS = np.array([1.0, 0.0, 0.0])
 
 ALGORITHMS = {
-    "zem": "零控脱靶量 ZEM（视觉惯性版）",
+    "mpc": "有限时域线性 MPC（视觉惯性版）",
 }
 DEFAULTS = {
     # 视觉与执行器
@@ -65,6 +65,12 @@ DEFAULTS = {
     "pure_pursuit_max_gain": 8.0,
     "pure_pursuit_gravity_comp_gain": 1.0,  # 抵消纯追踪几何转弯的重力分量
     "gravity_world_mps2": (0.0, 0.0, -9.81),
+    "mpc_steps": 20,
+    "mpc_q_position": 0.3,
+    "mpc_q_velocity": 0.03,
+    "mpc_q_terminal_position": 1000000.0,
+    "mpc_q_terminal_velocity": 0.5,
+    "mpc_r_control": 1.5,
 }
 SNAPSHOT_DIM = 24
 TICK_AUDIT_VERSION = "rm01-tick-audit-v1"
@@ -146,6 +152,34 @@ def _closest_approach_time(
         return float(dot(point, point))
 
     return min(candidates, key=miss_squared)
+
+
+def _mpc_gains(t_go, params):
+    """计算有限时域线性二次跟踪（LQT）增益。"""
+    steps = max(4, int(params["mpc_steps"]))
+    dt = t_go / steps
+    q0, q1 = params["mpc_q_position"], params["mpc_q_velocity"]
+    r = float(params["mpc_r_control"])
+    if not math.isfinite(r) or r <= 0.0:
+        raise ValueError("mpc_r_control 必须为有限正数")
+    p00, p01, p11 = params["mpc_q_terminal_position"], 0.0, params["mpc_q_terminal_velocity"]
+    if not all(math.isfinite(x) and x >= 0.0 for x in (q0, q1, p00, p11)):
+        raise ValueError("MPC 状态权重必须为非负有限数")
+    l0 = l1 = 0.0
+    b0, b1 = -0.5 * dt * dt, -dt
+    for _ in range(steps):
+        pb0, pb1 = p00 * b0 + p01 * b1, p01 * b0 + p11 * b1
+        h = r + b0 * pb0 + b1 * pb1
+        m0, m1 = pb0, dt * pb0 + pb1
+        f0, f1 = l0 - pb0, l1 - pb1
+        k0, k1, kd = m0 / h, m1 / h, (b0 * f0 + b1 * f1) / h
+        l0, l1 = f0 - m0 * kd, dt * f0 + f1 - m1 * kd
+        p00, p01, p11 = (
+            q0 + p00 - m0 * k0,
+            dt * p00 + p01 - m0 * k1,
+            q1 + dt * dt * p00 + 2 * dt * p01 + p11 - m1 * k1,
+        )
+    return k0, k1, kd
 
 
 class VisualGuidanceController:
@@ -254,14 +288,16 @@ class VisualGuidanceController:
         }
 
     def _law(self, st):
+        cfg = self.cfg
         t_go = st["t_go"]
-        rel_acc = st["a_t"] - st["a_free"]
-        zem = st["r"] + st["v_rel"] * t_go + rel_acc * (0.5 * t_go * t_go)
-        zem_normal = proj(zem, st["vhat"])
-        return proj(zem_normal * (2.0 / max(t_go * t_go, 1e-6)), st["vhat"])
+        k0, k1, kd = _mpc_gains(t_go, cfg)
+        r_normal = proj(st["r"], st["vhat"])
+        v_normal = proj(st["v_rel"], st["vhat"])
+        d_normal = proj(st["a_t"] - st["a_free"], st["vhat"])
+        return proj(-(k0 * r_normal + k1 * v_normal + kd * d_normal), st["vhat"])
 
     def law_stack(self, st):
-        """记录零控脱靶量基础律的输出，实际发送值另见逐拍日志。"""
+        """记录 MPC 基础律的输出，实际发送值另见逐拍日志。"""
         return np.asarray([self._law(st)], dtype=float)
 
     def snapshot_features(self, observation, estimator, time_s, st, previous_accel=None):

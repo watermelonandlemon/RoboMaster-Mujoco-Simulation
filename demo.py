@@ -37,8 +37,8 @@ def load_result(directory):
 def verify_controller(directory):
     """检查本回合实际运行的控制端版本和算法。"""
     schema = json.loads((directory / "schema.json").read_text(encoding="utf-8"))
-    if not isinstance(schema, dict) or schema.get("version") != "4.5" or schema.get("algorithm") != "zem":
-        raise ValueError("演示需要 v4.5 ZEM 控制端")
+    if not isinstance(schema, dict) or schema.get("version") != "4.6" or schema.get("algorithm") != "mpc":
+        raise ValueError("演示需要 v4.6 MPC 控制端")
 
 
 def read_activity(directory, last_frame):
@@ -50,7 +50,7 @@ def read_activity(directory, last_frame):
         raise ValueError("控制拍记录缺失或顺序错误")
     executed = fallback = 0
     for row in ticks:
-        if row["algorithm"] != "zem" or type(row["low_speed_pp_fallback"]) is not bool:
+        if row["algorithm"] != "mpc" or type(row["low_speed_pp_fallback"]) is not bool:
             raise ValueError("控制端版本或回退字段异常")
         if row["action_source"] == "law_executed":
             executed += 1
@@ -66,7 +66,7 @@ def stop(process):
     process.wait()
 
 
-def run(sim, python, out):
+def run(sim, python, out, seed=0):
     marker = out / "shutdown.json"
     with ExitStack() as stack:
         def start(label, interpreter, entry, *args):
@@ -82,9 +82,9 @@ def run(sim, python, out):
         server = start(
             "sim", python, sim / "main.py", "--headless", "--episodes", "1",
             "--speed", "21.0", "--pitch", "19.537621",
-            "--target-mode", "random_moving", "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.5",
-            "--controller-algorithm", "zem",
+            "--target-mode", "random_moving", "--seed", str(seed), "--output-dir", "sim",
+            "--controller-entry", "active.py", "--controller-version", "v4.6",
+            "--controller-algorithm", "mpc",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -96,7 +96,7 @@ def run(sim, python, out):
             "client", sys.executable, ROOT / "active.py", "--handshake", "--record-v2",
             "client", "--no-csv", "--shutdown-file", marker,
         )
-        print("v4.0 + v4.5   正在运行一个随机移动靶回合……", flush=True)
+        print("v4.0 + v4.6   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
@@ -126,6 +126,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sim", type=Path, help="已安装依赖的 v4.0 仿真端根目录")
     parser.add_argument("--sim-python", type=Path, help="仿真端 Python，默认使用 v4.0 目录下的 .venv")
+    parser.add_argument("--seed", type=int, default=0, help="移动靶轨迹随机种子，默认 0 对应首页动图")
     args = parser.parse_args()
     sim = args.sim.resolve()
     if not all((sim / name).is_file() for name in ("main.py", "headless.py", "model.xml")):
@@ -138,8 +139,9 @@ def main():
     runs.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="demo_", dir=runs))
     print(f"演示记录    {out}", flush=True)
+    print(f"移动靶种子  {args.seed}", flush=True)
     try:
-        print(run(sim, python, out))
+        print(run(sim, python, out, args.seed))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"演示未完成    {error}\n")
 

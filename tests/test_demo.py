@@ -52,7 +52,7 @@ def test_missing_simulator(tmp_path):
 def write_audit(directory, rows):
     path = directory / "tick_audit_v1.jsonl"
     path.write_text("".join(json.dumps({
-        "frame_id": frame, "algorithm": "zem",
+        "frame_id": frame, "algorithm": "mpc",
         "action_source": source, "low_speed_pp_fallback": fallback,
     }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
 
@@ -74,15 +74,39 @@ def test_invalid_audit_is_rejected(tmp_path, row):
 
 def test_demo_verifies_controller(tmp_path):
     path = tmp_path / "schema.json"
-    path.write_text(json.dumps({"version": "4.5", "algorithm": "zem"}), encoding="utf-8")
+    path.write_text(json.dumps({"version": "4.6", "algorithm": "mpc"}), encoding="utf-8")
     assert demo.verify_controller(tmp_path) is None
 
 
 @pytest.mark.parametrize("version, algorithm", [
-    ("4.4", "zem"), ("4.5", "apn"), ("4.4", "apn"),
+    ("4.5", "mpc"), ("4.6", "zem"), ("4.5", "zem"),
 ])
 def test_demo_rejects_other_controller(tmp_path, version, algorithm):
     path = tmp_path / "schema.json"
     path.write_text(json.dumps({"version": version, "algorithm": algorithm}), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"v4\.5"):
+    with pytest.raises(ValueError, match=r"v4\.6"):
         demo.verify_controller(tmp_path)
+
+
+@pytest.mark.parametrize("options, expected", [([], "0"), (["--seed", "20261215"], "20261215")])
+def test_demo_forwards_target_seed(tmp_path, monkeypatch, options, expected):
+    for name in ("main.py", "headless.py", "model.xml"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(demo, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "demo.py", str(tmp_path), "--sim-python", sys.executable, *options,
+    ])
+
+    class ServerLaunch(Exception):
+        pass
+
+    def inspect_command(args, **kwargs):
+        assert args.count("--seed") == 1
+        assert args[args.index("--seed") + 1] == expected
+        assert args[args.index("--target-mode") + 1] == "random_moving"
+        assert args[args.index("--controller-algorithm") + 1] == "mpc"
+        raise ServerLaunch
+
+    monkeypatch.setattr(demo.subprocess, "Popen", inspect_command)
+    with pytest.raises(ServerLaunch):
+        demo.main()
