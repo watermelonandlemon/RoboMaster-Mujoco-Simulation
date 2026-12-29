@@ -52,7 +52,7 @@ def test_missing_simulator(tmp_path):
 def write_audit(directory, rows):
     path = directory / "tick_audit_v1.jsonl"
     path.write_text("".join(json.dumps({
-        "frame_id": frame, "algorithm": "lead_pursuit",
+        "frame_id": frame, "algorithm": "pn",
         "action_source": source, "low_speed_pp_fallback": fallback,
     }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
 

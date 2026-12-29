@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.2 视觉惯性前置追踪控制器。"""
+"""v4.3 视觉惯性比例导引控制器。"""
 import math
 import numpy as np
 
@@ -7,7 +7,7 @@ import numpy as np
 X_AXIS = np.array([1.0, 0.0, 0.0])
 
 ALGORITHMS = {
-    "lead_pursuit": "前置追踪法（视觉惯性版）",
+    "pn": "比例导引 PN（视觉惯性版）",
 }
 DEFAULTS = {
     # 视觉与执行器
@@ -57,15 +57,13 @@ DEFAULTS = {
     "natural_guard_deadband_m": 0.12,
     "natural_guard_full_m": 0.25,
     "low_speed_pp_fallback_mps": 19.0,
-    "lead_pp_deadband_mps": 1.5,
-    "lead_pp_full_mps": 2.5,
     "velocity_feedback_gain": 0.0,
     # ω 来源混合：0 = 纯滤波反推（cross(r,v)/r²），1 = 纯视线差分+陀螺补偿。
     "los_rate_blend": 0.0,
     "position_calibration_gain": 0.0,
     "pure_pursuit_gain": 2.0,
     "pure_pursuit_max_gain": 8.0,
-    "lead_max_weight": 0.25,
+    "navigation_constant": 3.0,
     "pure_pursuit_gravity_comp_gain": 1.0,  # 抵消纯追踪几何转弯的重力分量
     "gravity_world_mps2": (0.0, 0.0, -9.81),
 }
@@ -151,27 +149,14 @@ def _closest_approach_time(
     return min(candidates, key=miss_squared)
 
 
-def _intercept_time(relative_position, target_velocity, missile_speed):
-    """恒速假设下的时间估计。优先选取最早的正根。"""
-    r = np.asarray(relative_position, dtype=float)
-    vt = np.asarray(target_velocity, dtype=float)
-    a = dot(vt, vt) - missile_speed * missile_speed
-    b = 2.0 * dot(r, vt)
-    c = dot(r, r)
-    roots = []
-    if abs(a) < 1e-9:
-        if abs(b) > 1e-9:
-            t = -c / b
-            if t > 0.0:
-                roots.append(t)
-    else:
-        disc = b * b - 4.0 * a * c
-        if disc >= 0.0:
-            root = math.sqrt(disc)
-            roots.extend(t for t in ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a)) if t > 0.0)
-    if roots:
-        return clamp(min(roots), 0.02, 3.0)
-    return clamp(norm(r) / max(missile_speed, 1.0), 0.02, 3.0)
+def _pn_acceleration(
+    relative_position, relative_velocity, velocity_hat, closing_speed, navigation_constant
+):
+    if closing_speed <= 0.0:
+        return np.zeros(3)
+    r2 = max(dot(relative_position, relative_position), 1e-9)
+    omega = cross(relative_position, relative_velocity) / r2
+    return cross(omega, velocity_hat) * (navigation_constant * closing_speed)
 
 
 class VisualGuidanceController:
@@ -282,35 +267,15 @@ class VisualGuidanceController:
     def _law(self, st):
         cfg = self.cfg
         gravity = st["gravity"]
-        r_xy = np.array([st["r"][0], st["r"][1], 0.0])
-        vt_xy = np.array([st["v_t"][0], st["v_t"][1], 0.0])
-        speed_xy = math.hypot(st["v_m"][0], st["v_m"][1])
-        t_int = _intercept_time(r_xy, vt_xy, speed_xy)
-        aim_rel = st["r"] + st["v_t"] * t_int - 0.5 * gravity * t_int * t_int
-        turn = float(cfg["pure_pursuit_gain"]) * max(1.0, 1.5 / max(t_int, 0.18))
-        pp_gain = clamp(
-            max(float(cfg["pure_pursuit_gain"]), 2.0 * st["speed"] / max(st["distance"], 0.5)),
-            float(cfg["pure_pursuit_gain"]),
-            float(cfg.get("pure_pursuit_max_gain", 4.0)),
+        if st["closing"] <= 0.0:
+            return np.zeros(3)
+        pn = _pn_acceleration(
+            st["r"], st["v_rel"], st["vhat"], st["closing"], float(cfg["navigation_constant"])
         )
-        pp = proj(st["los"], st["vhat"]) * (pp_gain * st["speed"])
-        pp += float(cfg.get("pure_pursuit_gravity_comp_gain", 1.0)) * proj(-gravity, st["vhat"])
-        lead = proj(unit(aim_rel), st["vhat"]) * (turn * st["speed"])
-        target_speed = norm(st["v_t"])
-        lead_weight = clamp(
-            (target_speed - float(cfg.get("lead_pp_deadband_mps", 1.5)))
-            / max(
-                float(cfg.get("lead_pp_full_mps", 2.5))
-                - float(cfg.get("lead_pp_deadband_mps", 1.5)),
-                1e-6,
-            ),
-            0.0,
-            float(cfg.get("lead_max_weight", 0.25)),
-        )
-        return (1.0 - lead_weight) * pp + lead_weight * lead
+        return proj(pn - gravity, st["vhat"])
 
     def law_stack(self, st):
-        """记录前置追踪基础律的输出，实际发送值另见逐拍日志。"""
+        """记录比例导引基础律的输出，实际发送值另见逐拍日志。"""
         return np.asarray([self._law(st)], dtype=float)
 
     def snapshot_features(self, observation, estimator, time_s, st, previous_accel=None):

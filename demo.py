@@ -43,7 +43,7 @@ def read_activity(directory, last_frame):
         raise ValueError("控制拍记录缺失或顺序错误")
     executed = fallback = 0
     for row in ticks:
-        if row["algorithm"] != "lead_pursuit" or type(row["low_speed_pp_fallback"]) is not bool:
+        if row["algorithm"] != "pn" or type(row["low_speed_pp_fallback"]) is not bool:
             raise ValueError("控制端版本或回退字段异常")
         if row["action_source"] == "law_executed":
             executed += 1
@@ -76,8 +76,8 @@ def run(sim, python, out):
             "sim", python, sim / "main.py", "--headless", "--episodes", "1",
             "--speed", "21.0", "--pitch", "19.537621",
             "--target-mode", "random_moving", "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.2",
-            "--controller-algorithm", "lead_pursuit",
+            "--controller-entry", "active.py", "--controller-version", "v4.3",
+            "--controller-algorithm", "pn",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -89,7 +89,7 @@ def run(sim, python, out):
             "client", sys.executable, ROOT / "active.py", "--handshake", "--record-v2",
             "client", "--no-csv", "--shutdown-file", marker,
         )
-        print("v4.0 + v4.2   正在运行一个随机移动靶回合……", flush=True)
+        print("v4.0 + v4.3   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
