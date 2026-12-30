@@ -1,35 +1,36 @@
-# v4.7 运行检查
+# v4.8 运行检查
 
-## 命中判据
+## 依次运行五种预设
 
-[首页动图](../运行效果图.gif)取自 v4.0 与 v4.7 联合运行的一个随机移动靶回合。仿真端按帧与控制端握手。仿真时间 **1.3154 s** 时，碰撞检测首次记录到 `dart_collision` 与 `dart_target_collision_1` 接触。
-
-命中由仿真端碰撞检测判定。画面中的重叠、图像中是否检出绿色标记、控制端是否发令，都不能单独判定命中。此例仅展示一次闭环运行，无法估计总体命中率或证明某个控制器更优。
-
-## 重跑同一场景
-
-按照[首页](../README.md)分别配置两个工程。关闭其他演示实例，在控制端根目录运行以下命令。
+按照[首页](../README.md#快速开始)分别安装两个工程的依赖。关闭其他演示实例，在控制端根目录打开 PowerShell，按顺序运行五个无窗口回合。
 
 ```powershell
-.\.venv\Scripts\python.exe demo.py "..\RoboMaster-Mujoco-Simulation-4.0"
+$sim = "..\RoboMaster-Mujoco-Simulation-4.0"
+foreach ($profileName in @("lazy", "robust", "accuracy", "terminal", "peak")) {
+    .\.venv\Scripts\python.exe demo.py $sim --profile $profileName
+    if ($LASTEXITCODE -ne 0) { throw "演示运行异常 $profileName" }
+}
 ```
 
 演示程序使用仿真目录下的 `.venv` 和当前控制端的解释器。如果仿真端使用别的环境，可以追加 `--sim-python` 和该环境中 Python 可执行文件的完整路径。演示使用本机 UDP 20040～20042，单独启动图形模式使用默认端口 18980～18982。
 
-演示使用 [v4.0 仿真初值表](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/blob/v4.0/natural_hit_table.json) 中的 21.0 m/s、19.537621°，控制端使用 v4.7 默认配置及 NumPy 图像处理。`demo.py` 沿用 v4.0 的默认移动靶种子 `20261215`。直接运行 `active.py` 时，初始条件由仿真端决定。
+两种入口都支持 `--profile`。`demo.py` 同时启动两端，`active.py` 仅启动控制端。两者省略预设时使用 `lazy`。`active.py` 也兼容 `--set ensemble_profile=robust`。如果两个参数指定不同名称，程序会报错退出。显式的其他 `--set` 参数优先于预设值。
 
-| 移动靶种子 | 场景 | 本次记录 |
-| --- | --- | --- |
-| `20261215` | 首页动图 | 命中，首次接触 1.3154 s |
-| `0` | 上一版演示使用的移动靶轨迹 | 未命中 |
+## 同一场景的运行记录
 
-两次运行只改变了移动靶种子。复现第二行时，在控制端执行以下命令。
+演示使用 [v4.0 仿真初值表](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/blob/v4.0/natural_hit_table.json) 中的 21.0 m/s、19.537621°。移动靶种子为 `20261215`，五次运行均使用 NumPy 图像处理和逐帧握手。换一条移动靶轨迹可追加 `--seed 0`。启动种子保存在 `sim/config.json` 的 `target_seed` 中，`sim/summary.csv` 的 `episode_seed` 是派生的回合种子。
 
-```powershell
-.\.venv\Scripts\python.exe demo.py "..\RoboMaster-Mujoco-Simulation-4.0" --seed 0
-```
+| 预设 | 图像帧 | 控制拍 | 执行综合制导 | 零指令分支 | 命中 | 首次接触 |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `lazy` | 40 | 14 | 7 | 7 | 是 | 1.3118 s |
+| `robust` | 40 | 14 | 8 | 6 | 是 | 1.3152 s |
+| `accuracy` | 40 | 14 | 8 | 6 | 是 | 1.3138 s |
+| `terminal` | 40 | 14 | 7 | 7 | 是 | 1.3136 s |
+| `peak` | 40 | 14 | 6 | 8 | 是 | 1.3212 s |
 
-启动种子保存在 `sim/config.json` 的 `target_seed` 字段。`sim/summary.csv` 的 `episode_seed` 是按回合派生的值，首页回合对应 `20261275783646`。
+命中由 MuJoCo 首次检测到 `dart_collision` 和 `dart_target_collision_1` 接触判定。表中两种分支对应本次逐拍记录的 `law_executed` 和 `zero_command`。执行控制律的次数与发送非零指令的次数应分别统计。以上五次运行只覆盖一个场景，无法证明某一预设普遍更优。
+
+## 检查实际生效的预设
 
 每次演示创建一个新的 `runs/demo_*/` 目录，终端会打印完整位置。
 
@@ -41,15 +42,9 @@
 | `client/tick_audit_v1.jsonl` | 每个控制拍的状态、实际执行分支与发送指令 |
 | `sim.log` · `client.log` | 仿真端与控制端的启动、运行及退出信息 |
 
-### 如何确认实际执行了 SMG
+在 `client/schema.json` 中核对 `version` 为 `4.8`、`algorithm` 为 `ensemble`。`effective_controller_config.ensemble_profile` 给出预设名，`ensemble_weights` 给出实际使用的七项权重。演示程序还会逐项检查所选预设的参数。图形模式请查看控制端 `logs/` 下本次启动生成的 `config.json`。
 
-先在 `client/schema.json` 核对所选版本。演示回合的 `version` 为 `4.7`，`algorithm` 为 `smg`。再查看 `client/tick_audit_v1.jsonl` 中每一拍的 `action_source` 和 `low_speed_pp_fallback`，区分实际执行的分支。
-
-首页回合有 40 帧机载图像、14 个控制拍。按拍号从 0 起算，第 4、5、7、8、10、11、12 拍为 `law_executed`，且 `low_speed_pp_fallback` 均为 `false`。这 7 拍均发出了非零指令，在后续仿真记录中可以核对实际输入。其余 7 拍为 `zero_command`。
-
-另一次运行保留 v4.0 无窗口模式的默认初值，同样选择 v4.7，10 个执行拍全部进入了低速纯追踪回退。回退时 `laws_v2.csv` 仍可记录 SMG 的候选输出。查看最终发令请读 `sent_wrench`，实际施加的输入以仿真端的 `active_*` 字段为准。
-
-`f_zem_*` 是通用诊断特征。v4.7 使用 `law_smg_*` 记录滑模候选输出，实际执行的分支需结合逐拍日志确认。
+`client/laws_v2.csv` 中的 21 列候选值分别来自七种基础方法。查最终发令请读逐拍记录中的 `sent_wrench`，查仿真实际输入请读真值文件中的 `active_*`。
 
 未命中属于正常的实验结果。若出现进程错误、记录不完整或握手超时回退，请检查日志。
 
@@ -63,10 +58,11 @@
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe active.py --list-versions
+.\.venv\Scripts\python.exe active.py --list-profiles
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-版本列表应只显示 `v4.7` 和 `smg`。测试覆盖单版本入口、图像检测、视觉惯性状态、协议、仿真时钟、记录和演示结果读取。
+版本列表应显示 `v4.8` 和 `ensemble`。预设列表应包含上表五个名称。测试覆盖预设选择、参数覆盖、配置记录、图像检测、状态估计、通信协议、时钟、逐拍日志和演示结果核对。
 
 ## 常见问题
 

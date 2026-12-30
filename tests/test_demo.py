@@ -52,19 +52,20 @@ def test_missing_simulator(tmp_path):
 def write_audit(directory, rows):
     path = directory / "tick_audit_v1.jsonl"
     path.write_text("".join(json.dumps({
-        "frame_id": frame, "algorithm": "smg",
+        "frame_id": frame, "algorithm": "ensemble",
         "action_source": source, "low_speed_pp_fallback": fallback,
     }) + "\n" for frame, source, fallback in rows), encoding="utf-8")
 
 
-def test_demo_separates_fallback_from_base_law(tmp_path):
+def test_demo_counts_executed_ticks(tmp_path):
     write_audit(tmp_path, [(0, "zero_command", False), (3, "law_skipped", False),
-                           (6, "law_executed", False), (9, "law_executed", True)])
-    assert demo.read_activity(tmp_path, 11) == (4, 2, 1)
+                           (6, "law_executed", False), (9, "law_executed", False)])
+    assert demo.read_activity(tmp_path, 11) == (4, 2)
 
 
 @pytest.mark.parametrize("row", [
     (3, "law_executed", False), (0, "law_executed", "False"), (0, "law_skipped", True),
+    (0, "law_executed", True),
 ])
 def test_invalid_audit_is_rejected(tmp_path, row):
     write_audit(tmp_path, [row])
@@ -72,19 +73,37 @@ def test_invalid_audit_is_rejected(tmp_path, row):
         demo.read_activity(tmp_path, 0)
 
 
-def test_demo_verifies_controller(tmp_path):
+@pytest.mark.parametrize("name", ["lazy", "robust", "accuracy", "terminal", "peak"])
+def test_demo_verifies_controller_and_profile(tmp_path, name):
     path = tmp_path / "schema.json"
-    path.write_text(json.dumps({"version": "4.7", "algorithm": "smg"}), encoding="utf-8")
-    assert demo.verify_controller(tmp_path) is None
+    cfg = {"ensemble_profile": name, **demo.ENSEMBLE_PROFILES[name]}
+    schema = {"version": "4.8", "algorithm": "ensemble", "effective_controller_config": cfg}
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    assert demo.verify_controller(tmp_path, name) is None
+    with pytest.raises(ValueError, match="预设名称"):
+        demo.verify_controller(tmp_path, "lazy" if name != "lazy" else "peak")
+    del cfg["ensemble_weights"]
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    with pytest.raises(ValueError, match="ensemble_weights"):
+        demo.verify_controller(tmp_path, name)
+
+
+def test_invalid_profile_does_not_start_demo(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["demo.py", str(tmp_path), "--profile", "invalid"])
+    with pytest.raises(SystemExit) as error:
+        demo.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "runs").exists()
 
 
 @pytest.mark.parametrize("version, algorithm", [
-    ("4.6", "smg"), ("4.7", "mpc"), ("4.6", "mpc"),
+    ("4.6", "ensemble"), ("4.8", "mpc"), ("4.6", "mpc"),
 ])
 def test_demo_rejects_other_controller(tmp_path, version, algorithm):
     path = tmp_path / "schema.json"
     path.write_text(json.dumps({"version": version, "algorithm": algorithm}), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"v4\.7"):
+    with pytest.raises(ValueError, match=r"v4\.8"):
         demo.verify_controller(tmp_path)
 
 
@@ -104,7 +123,7 @@ def test_demo_forwards_target_seed(tmp_path, monkeypatch, options, expected):
         assert args.count("--seed") == 1
         assert args[args.index("--seed") + 1] == expected
         assert args[args.index("--target-mode") + 1] == "random_moving"
-        assert args[args.index("--controller-algorithm") + 1] == "smg"
+        assert args[args.index("--controller-algorithm") + 1] == "ensemble"
         raise ServerLaunch
 
     monkeypatch.setattr(demo.subprocess, "Popen", inspect_command)

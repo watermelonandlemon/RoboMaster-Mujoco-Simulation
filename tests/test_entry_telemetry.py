@@ -19,12 +19,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import active
+from guidance import ENSEMBLE_PROFILES
+
+
+PROFILES = ("lazy", "robust", "accuracy", "terminal", "peak")
+LAW_KEYS = ("pp", "lead", "pn", "apn", "zem", "mpc", "smg")
+LABEL_SUFFIXES = ("ax_norm", "ay_norm", "az_norm", "tx_norm", "ty_norm", "tz_norm")
 
 
 @contextmanager
 def _tempdir():
     """Each synthetic run receives a unique disposable log directory."""
-    with TemporaryDirectory(prefix="v47-telemetry-") as folder:
+    with TemporaryDirectory(prefix="v48-telemetry-") as folder:
         yield Path(folder)
 
 
@@ -198,7 +204,7 @@ def test_tracking_frame_writes_one_row():
         assert row["status"] == "tracking", row["status"]
         assert abs(float(row["pixel_u"]) - 159.5) < 1.0
         assert abs(float(row["pixel_v"]) - 119.5) < 1.0
-        # diag 里的六列必须真的落盘，而不是写成空
+        # 每一项诊断量都必须写入记录。
         for key in active.DIAG_COLUMNS:
             assert row[key] not in ("", None), f"{key} 未写入"
             float(row[key])
@@ -228,13 +234,13 @@ def test_record_laws_alone_includes_tracking_rows(tmp_path):
     with path.open(encoding="utf-8", newline="") as handle:
         header, *rows = csv.reader(handle)
     assert len(rows) == 1
-    assert header == ["l0_x", "l0_y", "l0_z", "time_s", "tag"]
+    assert header == [f"l{i}_{axis}" for i in range(7) for axis in "xyz"] + ["time_s", "tag"]
     assert len(rows[0]) == len(header)
-    assert np.isfinite(np.asarray(rows[0][:3], dtype=float)).all()
+    assert np.isfinite(np.asarray(rows[0][:-2], dtype=float)).all()
 
 
 @pytest.mark.parametrize("visible", [True, False])
-def test_v2_law_row_has_only_smg_columns(tmp_path, visible):
+def test_v2_candidates_and_executed_label_follow_tracking(tmp_path, visible):
     folder = tmp_path / "v2"
     result = _run(
         tmp_path,
@@ -246,14 +252,24 @@ def test_v2_law_row_has_only_smg_columns(tmp_path, visible):
         header, row = csv.reader(handle)
     assert header == [
         "scenario_id", "episode_id", "controller_id", "attempt_id", "control_tick",
-        "frame_id", "episode_frame", "sim_time_s", "law_smg_x", "law_smg_y", "law_smg_z",
-    ]
+        "frame_id", "episode_frame", "sim_time_s",
+    ] + [f"law_{name}_{axis}" for name in LAW_KEYS for axis in "xyz"]
     assert len(row) == len(header)
     assert row[5:7] == ["3", "3"]
+    with (folder / "features_v2.csv").open(encoding="utf-8-sig", newline="") as handle:
+        sample, = csv.DictReader(handle)
+    assert [sample[key] for key in header[:8]] == row[:8]
+    labels = [sample["label_" + suffix] for suffix in LABEL_SUFFIXES]
+    assert sample["tracking"] == sample["label_valid"] == str(int(visible))
     if visible:
-        assert np.isfinite(np.asarray(row[-3:], dtype=float)).all()
+        assert np.isfinite(np.asarray(row[8:], dtype=float)).all()
+        assert sample["label_source"] == "ensemble_executed"
+        assert labels == [sample["sent_" + suffix] for suffix in LABEL_SUFFIXES]
+        assert np.isfinite(np.asarray(labels, dtype=float)).all()
     else:
-        assert row[-3:] == ["", "", ""]
+        assert row[8:] == [""] * 21
+        assert labels == [""] * 6
+        assert sample["label_source"] == ""
 
 
 def test_missing_target_writes_degraded_row():
@@ -290,32 +306,29 @@ def test_config_records_version_algorithm_and_backend():
         assert len(dirs) == 1
         config = json.loads((dirs[0] / "config.json").read_text(encoding="utf-8"))
         assert config["version"] == active.VERSION
-        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "smg"
+        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "ensemble"
         assert config["effective_controller_config"]["look_at_enable"] is False
-        assert "apn_target_accel_gain" not in config["effective_controller_config"]
         effective = config["effective_controller_config"]
-        assert not any(key.startswith(("mpc_", "terminal_")) for key in effective)
-        sliding = {key: value for key, value in effective.items() if key.startswith("sliding_")}
-        assert sliding == {
-            "sliding_lambda": 1.0,
-            "sliding_gain": 3.0,
-            "sliding_boundary_mps": 0.15,
-        }
+        assert effective["ensemble_profile"] == "lazy"
+        assert not any(key.startswith("neuro_") for key in effective)
+        for key, value in ENSEMBLE_PROFILES["lazy"].items():
+            assert effective[key] == value
         assert config["algorithm_name"] == active.ALGORITHMS[config["algorithm"]]
         assert config["input_topics"] == ["dart/image", "dart/imu"]
         assert config["forbidden_topics"] == ["dart/state", "dart/vision_gt"]
         assert config["detection_backend"] in ("opencv", "numpy")
 
 
-@pytest.mark.parametrize("selector", [("--version", "v4.7"), ("--algo", "smg")])
-def test_selector_records_v47_identity(tmp_path, selector):
+@pytest.mark.parametrize("selector", [("--version", "v4.8"), ("--algo", "ensemble")])
+def test_selector_records_v48_identity(tmp_path, selector):
     result = _run(tmp_path, [_imu_event(0.0)], argv=["active.py", *selector])
     assert result["exception"] is None and result["system_exit"] is None, result
     folder, = _log_dirs(tmp_path)
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == active.VERSION == "4.7"
-    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "smg"
-    assert config["algorithm_name"] == active.ALGORITHMS["smg"] == "滑模制导 SMG（视觉惯性版）"
+    assert config["version"] == active.VERSION == "4.8"
+    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "ensemble"
+    assert config["algorithm_name"] == active.ALGORITHMS["ensemble"]
+    assert config["algorithm_name"]
     assert config["input_topics"] == ["dart/image", "dart/imu"]
     assert config["forbidden_topics"] == ["dart/state", "dart/vision_gt"]
 
@@ -324,7 +337,7 @@ def test_version_listing_exits_without_creating_logs(tmp_path):
     result = _run(tmp_path, [], argv=["active.py", "--list-versions"])
     assert result["exception"] is None and result["system_exit"] == 0, result
     lines = result["stdout"].splitlines()
-    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.7", "smg"]
+    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.8", "ensemble"]
     assert not list(tmp_path.iterdir())
 
 
@@ -335,6 +348,7 @@ def test_version_listing_exits_without_creating_logs(tmp_path):
     ("v4.4", "apn"),
     ("v4.5", "zem"),
     ("v4.6", "mpc"),
+    ("v4.7", "smg"),
 ])
 def test_unavailable_versions_and_algorithms_are_rejected(tmp_path, version, algorithm):
     for option, value in (("--version", version), ("--algo", algorithm)):
@@ -346,10 +360,69 @@ def test_unavailable_versions_and_algorithms_are_rejected(tmp_path, version, alg
 
 
 def test_reject_simulator_version_and_conflicting_selectors(tmp_path):
-    for args in (("--version", "v4.0"), ("--version", "v4.7", "--algo", "smg")):
+    for args in (("--version", "v4.0"), ("--version", "v4.8", "--algo", "ensemble")):
         result = _run(tmp_path, [], argv=["active.py", *args])
         assert result["exception"] is None and result["system_exit"] == 2, result
         assert not list(tmp_path.iterdir())
+
+
+def test_profile_listing_exits_without_creating_logs(tmp_path):
+    assert set(ENSEMBLE_PROFILES) == set(PROFILES)
+    result = _run(tmp_path, [], argv=["active.py", "--list-profiles"])
+    assert result["exception"] is None and result["system_exit"] == 0, result
+    for profile in PROFILES:
+        assert profile in result["stdout"]
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("legacy", [False, True], ids=["profile", "set"])
+def test_profile_reaches_both_config_files(tmp_path, profile, legacy):
+    """每个预设的实际参数应同时进入普通日志和 V2 记录。"""
+    selector = ["--set", f"ensemble_profile={profile}"] if legacy else ["--profile", profile]
+    folder = tmp_path / "v2"
+    result = _run(tmp_path, [_imu_event(0.1), _image_event(0.1, True)],
+                  argv=["active.py", *selector, "--record-v2", str(folder)])
+    assert result["exception"] is None and result["system_exit"] is None, result
+    log_dir, = _log_dirs(tmp_path)
+    config = json.loads((log_dir / "config.json").read_text(encoding="utf-8"))
+    schema = json.loads((folder / "schema.json").read_text(encoding="utf-8"))
+    assert schema["version"] == config["version"] == "4.8"
+    assert schema["algorithm"] == config["algorithm"] == "ensemble"
+    effective = schema["effective_controller_config"]
+    assert effective == config["effective_controller_config"]
+    assert effective["ensemble_profile"] == profile
+    assert effective["ensemble_terminal_blend"] is (profile in {"terminal", "accuracy"})
+    assert effective["max_accel_mps2"] == (15.0 if profile == "peak" else 25.0)
+    assert set(effective["ensemble_weights"]) == {
+        "pure_pursuit", "lead_pursuit", "pn", "apn", "zem", "mpc", "smg",
+    }
+    for key, value in ENSEMBLE_PROFILES[profile].items():
+        assert effective[key] == value
+
+
+def test_explicit_override_can_restore_base_value_without_changing_profile(tmp_path):
+    result = _run(tmp_path, [_imu_event(0.1)],
+                  argv=["active.py", "--profile", "peak", "--set", "max_accel_mps2=25"])
+    assert result["exception"] is None and result["system_exit"] is None, result
+    log_dir, = _log_dirs(tmp_path)
+    config = json.loads((log_dir / "config.json").read_text(encoding="utf-8"))
+    effective = config["effective_controller_config"]
+    assert effective["ensemble_profile"] == "peak"
+    assert effective["max_accel_mps2"] == 25.0
+    assert effective["ensemble_weights"] == ENSEMBLE_PROFILES["peak"]["ensemble_weights"]
+    assert ENSEMBLE_PROFILES["peak"]["max_accel_mps2"] == 15.0
+
+
+@pytest.mark.parametrize("selectors", [
+    ["--profile", "unknown"],
+    ["--set", "ensemble_profile=unknown"],
+    ["--profile", "peak", "--set", "ensemble_profile=terminal"],
+])
+def test_invalid_or_conflicting_profile_fails_before_logging(tmp_path, selectors):
+    result = _run(tmp_path, [], argv=["active.py", *selectors])
+    assert result["exception"] is None and result["system_exit"] == 2, result
+    assert not list(tmp_path.iterdir())
 
 
 def test_config_records_launch_prior_without_target_position():

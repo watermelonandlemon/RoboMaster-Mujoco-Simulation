@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.7 滑模制导 SMG 控制端，配合 v4.0 仿真端使用。只订阅 dart/image 与 dart/imu。
+"""v4.8 综合制导 控制端，配合 v4.0 仿真端使用。只订阅 dart/image 与 dart/imu。
 
 v2 协议：决策前单一不可变输入快照；上一拍=上一控制拍最终发出的世界系加速度；
 按场景/回合身份重置；按回合内图像帧对齐控制拍；可选 v2 带身份 CSV 记录。
@@ -19,16 +19,19 @@ import numpy as np
 from sensor_v2 import MeasurementClock as _MeasurementClock
 from simulator_link import SensorSubscriber, ForcePublisher, TOPIC_IMAGE, TOPIC_IMU
 from vision_imu import VisualInertialEstimator, qrot
-from guidance import ALGORITHMS, DEFAULTS, TICK_AUDIT_VERSION, VisualGuidanceController
+from guidance import (
+    ALGORITHMS, DEFAULTS, ENSEMBLE_PROFILE_NAMES, TICK_AUDIT_VERSION,
+    VisualGuidanceController,
+)
 from feature_schema import FEATURE_NAMES, SCHEMA_VERSION
 from sim_time import checked_seconds, elapsed_s, signed_delta_s
 from event_log import recording
 from collector_end import CollectorEnd
 
 VERSIONS = {
-    "4.7": "smg",
+    "4.8": "ensemble",
 }
-VERSION = "4.7"
+VERSION = "4.8"
 DEFAULT_ALGORITHM = VERSIONS[VERSION]
 
 IMAGE_MAX_AGE_S = 0.30
@@ -135,7 +138,11 @@ V2_LAW_COLUMNS = (
     "frame_id",
     "episode_frame",
     "sim_time_s",
-) + tuple(f"law_smg_{axis}" for axis in "xyz")
+) + tuple(
+    f"law_{name}_{axis}"
+    for name in ("pp", "lead", "pn", "apn", "zem", "mpc", "smg")
+    for axis in "xyz"
+)
 
 V2_TELEMETRY_COLUMNS = (
     (
@@ -216,7 +223,7 @@ TICK_AUDIT_SCHEMA = {
         "shadow_generated": "reserved, always false",
         "policy_kind": "reserved, always null",
         "runtime_state_source/runtime_state_reset": "reserved, always null",
-        "low_speed_pp_fallback": "true when low speed selected pure pursuit instead of sliding mode guidance",
+        "low_speed_pp_fallback": "always false for ensemble",
         "sent_wrench": "six floats actually sent this tick",
     },
 }
@@ -303,7 +310,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     selector = parser.add_mutually_exclusive_group()
     selector.add_argument(
-        "--version", choices=["v" + key for key in VERSIONS], help="控制器版本（默认 v4.7）"
+        "--version", choices=["v" + key for key in VERSIONS], help="控制器版本（默认 v4.8）"
     )
     selector.add_argument(
         "--algo", choices=tuple(VERSIONS.values()), help="兼容旧调用，可用算法名代替版本号"
@@ -349,7 +356,7 @@ def parse_args(argv=None):
     )
     parser.add_argument("--record-tag", default="", help="旧版记录附加标签")
     parser.add_argument(
-        "--record-laws", metavar="PATH", default=None, help="记录当前滑模制导 SMG 的三轴归一化输出、时间与标签"
+        "--record-laws", metavar="PATH", default=None, help="记录当前综合制导 的三轴归一化输出、时间与标签"
     )
     parser.add_argument(
         "--record-v2",
@@ -374,7 +381,15 @@ def parse_args(argv=None):
         default=0,
         help="UDP 端口偏移（默认 0）；并行分片时使用 10 的倍数",
     )
+    parser.add_argument(
+        "--profile", choices=ENSEMBLE_PROFILE_NAMES, help="选择 v4.8 综合制导预设，默认 lazy"
+    )
+    parser.add_argument("--list-profiles", action="store_true", help="列出五种预设后退出")
     args = parser.parse_args(argv)
+    if args.list_profiles:
+        for name in ENSEMBLE_PROFILE_NAMES:
+            print(name)
+        parser.exit()
     if args.list_versions:
         for version, algorithm in VERSIONS.items():
             print(f"v{version}  {algorithm:16}  {ALGORITHMS[algorithm]}")
@@ -385,6 +400,13 @@ def parse_args(argv=None):
         args.version = args.version[1:] if args.version else VERSION
         args.algo = VERSIONS[args.version]
     args.overrides = _parse_set(args.set)
+    legacy = args.overrides.get("ensemble_profile", DEFAULTS["ensemble_profile"])
+    if legacy not in ENSEMBLE_PROFILE_NAMES:
+        parser.error(f"未知 ensemble_profile {legacy!r}，可选 {ENSEMBLE_PROFILE_NAMES}")
+    if args.profile is not None and "ensemble_profile" in args.overrides and args.profile != legacy:
+        parser.error("--profile 与 --set ensemble_profile 的预设名称冲突")
+    args.profile = args.profile or legacy
+    args.overrides["ensemble_profile"] = args.profile
     return args
 
 
@@ -433,7 +455,7 @@ def _run(args, run_dir, journal, files):
     if args.record_laws:
         laws_handle = files.enter_context(open(args.record_laws, "w", encoding="utf-8", newline=""))
         laws_handle.write(
-            ",".join([f"l0_{axis}" for axis in "xyz"] + ["time_s", "tag"])
+            ",".join([f"l{i}_{axis}" for i in range(7) for axis in "xyz"] + ["time_s", "tag"])
             + "\n"
         )
         laws_handle.flush()
@@ -612,7 +634,7 @@ def _run(args, run_dir, journal, files):
         writer.writeheader()
         logfile.flush()
 
-    mode_name = "zero_control" if args.zero_control else ALGORITHMS[args.algo]
+    mode_name = "zero_control" if args.zero_control else f"{ALGORITHMS[args.algo]} ({args.profile})"
     print(f"[{args.version}] {mode_name} | inputs: dart/image + dart/imu only", flush=True)
     print(
         f"[Init prior] position={tuple(round(x, 3) for x in args.launch_position)} "
@@ -667,7 +689,7 @@ def _run(args, run_dir, journal, files):
             if feature_values is not None
             else [""] * len(FEATURE_NAMES)
         )
-        # Reserve the extra columns in the v2 format. Classic runs have no model or teacher.
+        # v4.8 不调用网络，跟踪拍的标签取实际发出的归一化指令。
         if controller is None:
             source = "zero_control"
         elif tracking:
@@ -675,12 +697,15 @@ def _run(args, run_dir, journal, files):
         else:
             source = "hold_last" if wrench != ZERO else "zero_command"
         network = [""] * 6 + ["0", "0", source]
-        label_source = ""
-        label = [""] * 6 + ["0", label_source]
         sent_norm = [
             float(wrench[k]) / (record_force_scale if k < 3 else record_torque_scale)
             for k in range(6)
         ]
+        label_source = "ensemble_executed" if controller is not None and tracking else ""
+        label = (
+            [_fmt(v) for v in sent_norm] + ["1", label_source]
+            if label_source else [""] * 6 + ["0", ""]
+        )
         sent = [_fmt(v) for v in sent_norm] + [_fmt(float(x)) for x in wrench]
         row = ids + features + network + label + sent
         handle, csv_writer = v2["features_v2.csv"]
@@ -695,7 +720,7 @@ def _run(args, run_dir, journal, files):
         ):
             law_values = controller.last_laws.reshape(-1)
         law_row = ids[:8] + (
-            [_fmt(float(v)) for v in law_values] if law_values is not None else [""] * 3
+            [_fmt(float(v)) for v in law_values] if law_values is not None else [""] * 21
         )
         handle, csv_writer = v2["laws_v2.csv"]
         csv_writer.writerow(law_row)

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guidance import DEFAULTS, VisualGuidanceController  # noqa: E402
@@ -39,7 +40,7 @@ def _make_estimator(speed=18.0, pitch=28.0, yaw=-15.0):
 
 
 def test_features_use_previous_tick_not_current_action():
-    controller = VisualGuidanceController("smg", {})
+    controller = VisualGuidanceController("ensemble", {})
     estimator = _make_estimator()
     obs = _make_obs()
     previous = np.array([3.0, 4.0, 5.0])
@@ -56,7 +57,7 @@ def test_features_use_previous_tick_not_current_action():
 
 
 def test_reset_clears_previous_action_and_snapshot():
-    controller = VisualGuidanceController("smg", {})
+    controller = VisualGuidanceController("ensemble", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.array([1.0, 2.0, 3.0]),
                        previous_valid=True)
@@ -68,25 +69,39 @@ def test_reset_clears_previous_action_and_snapshot():
 
 
 def test_fresh_episode_first_tick_uses_zero_previous():
-    controller = VisualGuidanceController("smg", {})
+    controller = VisualGuidanceController("ensemble", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.zeros(3),
                        previous_valid=False)
     assert np.allclose(controller.last_features[21:24], 0.0)
 
 
-def test_smg_preserves_unclipped_base_output_without_terminal_blend():
-    """短距离观测下仍使用滑模基础输出，保留 ZEM 诊断。"""
-    controller = VisualGuidanceController("smg", {"record_laws": True})
+@pytest.mark.parametrize("profile", ["lazy", "robust", "accuracy", "terminal", "peak"])
+def test_candidate_logging_does_not_change_decision_or_carry_across_reset(profile):
+    """记录七个候选输出不应改变当拍发令，也不应改变下一拍或下一回合。"""
+    options = {"ensemble_profile": profile}
+    logged = VisualGuidanceController("ensemble", {**options, "record_laws": True})
+    plain = VisualGuidanceController("ensemble", options)
     estimator = _make_estimator(speed=21.0)
     estimator.acquire_age = DEFAULTS["acquire_warmup_ticks"]
     obs = _make_obs()
     obs["range_m"] = 2.0
-    audit = {}
-    controller.compute(obs, estimator, 0.2, diagnostics=audit)
-    assert audit["action_source"] == "law_executed"
-    assert not audit.get("low_speed_pp_fallback", False)
-    base, = controller.last_laws
-    assert 0.0 < np.linalg.norm(base) < DEFAULTS["max_accel_mps2"]
-    np.testing.assert_allclose(controller.last_sent_world_accel, base, rtol=0.0, atol=1e-12)
-    assert np.isclose(controller.last_features[20], np.linalg.norm(controller.last_features[17:20]))
+    commands = []
+    for t in (0.2, 0.3):
+        audit = {}
+        logged.compute(obs, estimator, t, diagnostics=audit)
+        plain.compute(obs, estimator, t)
+        assert audit["algorithm"] == "ensemble"
+        assert audit["action_source"] == "law_executed"
+        assert not audit.get("low_speed_pp_fallback", False)
+        assert logged.last_laws.shape == (7, 3)
+        assert np.isfinite(logged.last_laws).all()
+        assert np.isclose(logged.last_features[20], np.linalg.norm(logged.last_features[17:20]))
+        np.testing.assert_allclose(logged.last_sent_world_accel, plain.last_sent_world_accel,
+                                   rtol=0.0, atol=1e-12)
+        commands.append(logged.last_sent_world_accel.copy())
+
+    assert 0 < np.linalg.norm(commands[0]) <= logged.cfg["max_accel_mps2"] + 1e-10
+    logged.reset()
+    logged.compute(obs, estimator, 0.2)
+    np.testing.assert_allclose(logged.last_sent_world_accel, commands[0], rtol=0.0, atol=1e-12)

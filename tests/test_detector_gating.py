@@ -122,7 +122,7 @@ def test_acquire_warmup_zeroes_command_right_after_acquisition():
 
     estimator = VisualInertialEstimator(dict(DEFAULTS))
     estimator.acquire_age = 1          # 捕获后第 1 拍，仍处于2拍预热
-    controller = VisualGuidanceController("smg", dict(DEFAULTS))
+    controller = VisualGuidanceController("ensemble", dict(DEFAULTS))
     observation = {
         "bearing_body": np.array([0.99, 0.05, 0.1]),
         "los_rate_body": np.array([0.0, 0.02, 0.0]),

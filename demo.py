@@ -12,6 +12,8 @@ import tempfile
 import time
 from contextlib import ExitStack
 
+from guidance import ENSEMBLE_PROFILE_NAMES, ENSEMBLE_PROFILES
+
 ROOT = Path(__file__).resolve().parent
 PORT_OFFSET = 1060
 DEFAULT_TARGET_SEED = 20261215
@@ -35,30 +37,33 @@ def load_result(directory):
     return final, f"命中 HIT    首次接触 {contact:.4f} s"
 
 
-def verify_controller(directory):
-    """检查本回合实际运行的控制端版本和算法。"""
+def verify_controller(directory, profile="lazy"):
+    """检查本回合实际运行的控制端版本、算法和预设。"""
     schema = json.loads((directory / "schema.json").read_text(encoding="utf-8"))
-    if not isinstance(schema, dict) or schema.get("version") != "4.7" or schema.get("algorithm") != "smg":
-        raise ValueError("演示需要 v4.7 SMG 控制端")
+    if not isinstance(schema, dict) or schema.get("version") != "4.8" or schema.get("algorithm") != "ensemble":
+        raise ValueError("演示需要 v4.8 综合制导控制端")
+    cfg = schema.get("effective_controller_config")
+    if not isinstance(cfg, dict) or cfg.get("ensemble_profile") != profile:
+        raise ValueError(f"预设名称与请求的 {profile} 不一致")
+    for key, expected in ENSEMBLE_PROFILES[profile].items():
+        if cfg.get(key) != expected:
+            raise ValueError(f"{profile} 预设参数不一致，检查 {key}")
 
 
 def read_activity(directory, last_frame):
-    """按控制拍统计实际分支。诊断列也会在回退时写入，不能用于计数。"""
+    """根据逐拍记录统计实际执行综合制导的次数。"""
     audit = directory / "tick_audit_v1.jsonl"
     ticks = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
     expected = range(0, last_frame + 1, 3)
     if [row["frame_id"] for row in ticks] != list(expected):
         raise ValueError("控制拍记录缺失或顺序错误")
-    executed = fallback = 0
+    executed = 0
     for row in ticks:
-        if row["algorithm"] != "smg" or type(row["low_speed_pp_fallback"]) is not bool:
+        if row["algorithm"] != "ensemble" or row["low_speed_pp_fallback"] is not False:
             raise ValueError("控制端版本或回退字段异常")
         if row["action_source"] == "law_executed":
             executed += 1
-            fallback += int(row["low_speed_pp_fallback"])
-        elif row["low_speed_pp_fallback"]:
-            raise ValueError("回退标记与执行分支不符")
-    return len(ticks), executed, fallback
+    return len(ticks), executed
 
 
 def stop(process):
@@ -67,7 +72,7 @@ def stop(process):
     process.wait()
 
 
-def run(sim, python, out, seed=DEFAULT_TARGET_SEED):
+def run(sim, python, out, seed=DEFAULT_TARGET_SEED, profile="lazy"):
     marker = out / "shutdown.json"
     with ExitStack() as stack:
         def start(label, interpreter, entry, *args):
@@ -79,13 +84,13 @@ def run(sim, python, out, seed=DEFAULT_TARGET_SEED):
             stack.callback(stop, process)
             return process
 
-        # v4.0 natural_hit_table.json 中的一组仿真初值，保留控制端的默认回退逻辑。
+        # v4.0 natural_hit_table.json 中的一组仿真初值，五种预设共用同一场景。
         server = start(
             "sim", python, sim / "main.py", "--headless", "--episodes", "1",
             "--speed", "21.0", "--pitch", "19.537621",
             "--target-mode", "random_moving", "--seed", str(seed), "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.7",
-            "--controller-algorithm", "smg",
+            "--controller-entry", "active.py", "--controller-version", "v4.8",
+            "--controller-algorithm", "ensemble",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -94,10 +99,10 @@ def run(sim, python, out, seed=DEFAULT_TARGET_SEED):
             time.sleep(0.05)
 
         client = start(
-            "client", sys.executable, ROOT / "active.py", "--handshake", "--record-v2",
+            "client", sys.executable, ROOT / "active.py", "--profile", profile, "--handshake", "--record-v2",
             "client", "--no-csv", "--shutdown-file", marker,
         )
-        print("v4.0 + v4.7   正在运行一个随机移动靶回合……", flush=True)
+        print(f"v4.0 + v4.8 ({profile})   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
@@ -117,9 +122,9 @@ def run(sim, python, out, seed=DEFAULT_TARGET_SEED):
             raise RuntimeError("控制端异常退出，请检查 client.log")
         if "fallback_zero" in (out / "sim.log").read_text(encoding="utf-8"):
             raise RuntimeError("本回合发生握手超时回退，请检查 sim.log")
-        total, executed, fallback = read_activity(out / "client", final)
-        verify_controller(out / "client")
-        print(f"共 {total} 个控制拍，执行控制律 {executed} 拍，其中低速回退 {fallback} 拍")
+        total, executed = read_activity(out / "client", final)
+        verify_controller(out / "client", profile)
+        print(f"共 {total} 个控制拍，执行综合制导 {executed} 拍")
         return result
 
 
@@ -129,6 +134,8 @@ def main():
     parser.add_argument("--sim-python", type=Path, help="仿真端 Python，默认使用 v4.0 目录下的 .venv")
     parser.add_argument("--seed", type=int, default=DEFAULT_TARGET_SEED,
                         help="移动靶轨迹随机种子，默认 %(default)s 对应首页动图")
+    parser.add_argument("--profile", choices=ENSEMBLE_PROFILE_NAMES, default="lazy",
+                        help="综合制导预设，默认 %(default)s")
     args = parser.parse_args()
     sim = args.sim.resolve()
     if not all((sim / name).is_file() for name in ("main.py", "headless.py", "model.xml")):
@@ -143,7 +150,7 @@ def main():
     print(f"演示记录    {out}", flush=True)
     print(f"移动靶种子  {args.seed}", flush=True)
     try:
-        print(run(sim, python, out, args.seed))
+        print(run(sim, python, out, args.seed, args.profile))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"演示未完成    {error}\n")
 

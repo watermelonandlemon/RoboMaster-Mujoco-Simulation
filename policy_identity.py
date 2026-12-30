@@ -1,10 +1,10 @@
-"""Configuration receipt for v4.7 sliding mode guidance. No model files are read."""
+"""Configuration receipt for v4.8 ensemble guidance. No model files are read."""
 
 from hashlib import sha256
 import json
 
 SCHEMA = "rm01-policy-identity-v1"
-BUILD = "RM01-v4.7"
+BUILD = "RM01-v4.8"
 
 
 def fingerprint(value):
@@ -25,7 +25,7 @@ class LoadTrace:
 
     def observe(self, audit):
         if audit["predict_called"] or audit["output_valid"]:
-            raise ValueError("Classic controller cannot report a model prediction")
+            raise ValueError("Ensemble controller cannot report a model prediction")
         self.events += 1
 
     def receipt(self):

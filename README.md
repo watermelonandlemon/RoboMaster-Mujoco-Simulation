@@ -1,14 +1,28 @@
-# RoboMaster 飞镖 MuJoCo 仿真 · v4.7
+# RoboMaster 飞镖 MuJoCo 仿真 · v4.8
 
-**v4.7 是视觉惯性滑模制导控制端（SMG，project02）。** 下载解压后，包含 `active.py` 的根目录就是控制端工程。搭配 [v4.0 仿真端](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.0) 使用，两个目录分别运行，无需合并或改名。
+**v4.8 是视觉惯性综合制导控制端（project02）。** 在同一套视觉和 IMU 状态估计下，加权组合 PP、前置追踪、PN、APN、ZEM、MPC 和滑模制导七种方法。通过 `--profile` 切换五套权重与配套参数，默认使用 `lazy`。
 
-## 随机移动靶命中演示
+下载后，包含 `active.py` 的根目录就是控制端。请另行下载 [v4.0 仿真端](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.0)，保持两个目录独立，无需合并或改名。
 
-![v4.7 SMG 命中随机移动靶，左侧为外部跟拍，右侧为机载相机与高度曲线](运行效果图.gif)
+## 五种预设
 
-本回合在仿真时间 **1.3154 秒**首次接触移动靶，仿真端记录为 `hit=True`。全程 14 个控制拍，其中 7 拍执行 SMG 分支，低速回退 0 拍。左侧跟拍、右侧机载相机和高度曲线都来自这一回合。
+| 预设 | 设计侧重 | 本次仿真首次接触 |
+| --- | --- | ---: |
+| `lazy`（默认） | 最小干预，减少不必要的修正 | 1.3118 s |
+| `robust` | 鲁棒性，侧重应对观测波动和靶标运动变化 | 1.3152 s |
+| `accuracy` | 精度，侧重减小末端偏差 | 1.3138 s |
+| `terminal` | 末段修正，侧重接近目标时的调整 | 1.3136 s |
+| `peak` | 峰值限制，侧重控制单拍主动力峰值 | 1.3212 s |
 
-动图使用 v4.0 默认的移动靶种子 `20261215`。保持其余设置不变，改用种子 `0` 时，本次运行未命中。两个回合均可用 `demo.py` 重跑。单次演示无法反映总体命中率。[查看命中判据与两组运行记录](docs/VALIDATION.md)
+![五种预设在同一随机移动靶场景中的同步回放](docs/profiles.gif)
+
+五个画面分别来自五次独立运行，场景种子均为 `20261215`。每格停在该预设首次接触靶标的时刻。表中时间是仿真时间，单个场景只能展示运行结果，不能据此比较总体命中率或给预设排名。
+
+## 默认预设的机载视角
+
+![v4.8 lazy 命中随机移动靶，左侧为外部跟拍，右侧为机载相机和高度曲线](运行效果图.gif)
+
+`lazy` 回合共记录 40 帧机载图像和 14 个控制拍，其中 7 拍执行综合制导。仿真端在 **1.3118 秒**检测到首次接触并记录 `hit=True`。[查看判据和五档运行记录](docs/VALIDATION.md)
 
 ## 快速开始
 
@@ -26,15 +40,22 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-### 一条命令运行命中演示
+### 运行演示
 
-两个环境安装好后，在窗口 B 执行下方命令。假设两个解压目录并排放置，如果仿真端目录名不同，请把引号内的路径换成实际目录。
+在窗口 B 执行以下命令。示例假定两个解压目录并排放置，请按实际位置填写仿真端路径。
 
 ```powershell
-.\.venv\Scripts\python.exe demo.py "..\RoboMaster-Mujoco-Simulation-4.0"
+$sim = "..\RoboMaster-Mujoco-Simulation-4.0"
+.\.venv\Scripts\python.exe demo.py $sim
 ```
 
-程序会自动启动两端，使用与首页动图一致的场景设置，运行一个无窗口回合。终端会显示控制拍数、低速回退次数和命中结果。记录保存在控制端的 `runs/demo_*/` 下。想看实时画面请使用下面的图形模式。
+默认重跑上图的 `lazy` 回合。切换预设时，在同一窗口使用 `--profile`，例如运行 `robust`。
+
+```powershell
+.\.venv\Scripts\python.exe demo.py $sim --profile robust
+```
+
+[五档依次运行命令](docs/VALIDATION.md#依次运行五种预设)会为每次演示单独启动仿真端和控制端。终端显示预设、控制拍数和命中结果，每个回合单独保存在 `runs/demo_*/`。无窗口演示不生成动图。
 
 ### 图形模式
 
@@ -46,21 +67,17 @@ py -3.12 -m venv .venv
 
 等控制面板出现，保持暂停。图形模式默认使用固定目标。想观察移动靶时，选择「随机移动」，点击「应用参数并重置」。
 
-**2. 在窗口 B 启动控制端。**
+**2. 在窗口 B 启动控制端。** 将 `lazy` 换成表中的任意预设名。
 
 ```powershell
-.\.venv\Scripts\python.exe active.py
+.\.venv\Scripts\python.exe active.py --profile lazy
 ```
 
-看到 `[4.7] 滑模制导 SMG（视觉惯性版）` 后，回到仿真面板点击「运行 Run」。控制端在终端输出状态，画面由窗口 A 显示。再跑一回合时先暂停并重置仿真。结束时在窗口 B 按 `Ctrl+C`。
+看到 `[4.8] 视觉惯性综合制导 (lazy)` 后，在仿真面板点击「运行 Run」。切换预设前暂停仿真，按 `Ctrl+C` 停止旧控制端，重置仿真后再启动所选预设。图形模式的初值可能与首页动图不同。
 
 ## 工作方式
 
-仿真端通过本机 UDP 发送 `dart/image` 和 `dart/imu`。控制端结合绿色标记、IMU 与发射初值估计运动状态，再将控制指令发回仿真端。控制端不订阅仿真真值。
-
-v4.7 使用滑模制导（Sliding Mode Guidance，SMG）。控制端根据当前观测与估计的相对运动计算指令，保留低速纯追踪回退和输出限幅。滑模分支和低速回退分支均不叠加末段混合，辅助姿态控制默认关闭。图形面板的初始设置与动图不同，要复现首页场景请使用 `demo.py`。
-
-传感器按仿真时间约 30 Hz 更新，控制端每 3 帧计算一次。默认在 `logs/` 下按启动时间保存配置与遥测。`target_not_detected` 表示该时刻未检出目标，可以结合前后记录查看整个回合。
+仿真端通过本机 UDP 发送 `dart/image` 和 `dart/imu`。控制端结合图像中的绿色标记、IMU 和发射初值估计运动状态，不订阅仿真真值。传感器约以 30 Hz 更新，每 3 帧计算一次控制指令。五种预设共用一个 `ensemble` 入口，无需下载模型权重文件。
 
 ## 工程目录
 
@@ -69,7 +86,7 @@ v4.7 使用滑模制导（Sliding Mode Guidance，SMG）。控制端根据当前
 | [demo.py](demo.py) | 一次性运行两端并读取仿真结果 |
 | [active.py](active.py) | 启动、控制节拍与日志 |
 | [vision_imu.py](vision_imu.py) | 图像处理和视觉惯性状态估计 |
-| [guidance.py](guidance.py) | 滑模制导、低速回退与输出限幅 |
+| [guidance.py](guidance.py) | 七种基础控制律、五套预设与综合输出 |
 | [simulator_link.py](simulator_link.py) · [sensor_v2.py](sensor_v2.py) | 本机通信与传感器协议 |
 | [tests](tests/) | 控制端自动化测试 |
 
