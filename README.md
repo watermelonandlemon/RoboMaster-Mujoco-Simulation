@@ -106,3 +106,25 @@
 # v2.2
 
 在 v2.1 的基础上，将传感器输出拆分为状态、IMU、图像三个独立话题，并完善 Project02，新增基于实时速度与姿态的飞镖气动阻力及力矩计算。
+
+# v2.3～v2.5
+
+| 版本 | 更新内容 |
+| --- | --- |
+| [v2.3](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v2.3) | 新增视觉真值话题 `dart/vision_gt`，提供基地绿灯的像素坐标和可见性 |
+| [v2.4](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v2.4) | 精简冗余代码，功能不变 |
+| [v2.5](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v2.5) | 用十字标记显示绿灯位置，无需渲染机载图像 |
+
+# v3.0～v3.7
+
+[v3.0](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.0) 是独立仿真端（`project01`），可搭配下列任一控制端（`project02`）。七种算法均使用仿真真值。
+
+| 版本 | 控制算法 | 主要区别 |
+| --- | --- | --- |
+| [v3.1](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.1) | 纯追踪（PP） | 追踪靶心当前位置 |
+| [v3.2](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.2) | 前置追踪（Lead Pursuit） | 预测飞镖到达时的靶心位置 |
+| [v3.3](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.3) | 比例导引（PN） | 根据视线转动快慢和接近速度修正航向 |
+| [v3.4](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.4) | 增广比例导引（APN） | 在 PN 基础上考虑靶标加速度 |
+| [v3.5](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.5) | 零控脱靶量制导（ZEM） | 预测停止主动修正后的脱靶量 |
+| [v3.6](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.6) | 模型预测控制（MPC） | 滚动预测，权衡末端偏差与控制代价 |
+| [v3.7](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.7) | 滑模制导（SMG） | 减小垂直于视线的相对速度分量 |
