@@ -150,3 +150,35 @@
 # v3.7
 
 采用[滑模制导](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v3.7)（SMG），减小垂直于视线的相对速度分量。
+
+# v4.0
+
+相比 v3.0，[仿真端](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.0)内置被动气动力，新增 IMU 误差模拟、无窗口批量仿真和自动命中判定，可搭配 v4.1 至 v4.7 的任一控制端。
+
+# v4.1
+
+相比 v3.1，[纯追踪](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.1)（PP）改用机载图像、IMU 和发射初值估计相对运动，默认开启姿态辅助。
+
+# v4.2
+
+相比 v3.2，[前置追踪](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.2)（Lead Pursuit）根据视觉惯性估计的靶速，动态调整纯追踪与前置追踪的权重。
+
+# v4.3
+
+相比 v3.3，[比例导引](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.3)（PN）改用图像和 IMU 估计视线角速度，估计初速较低时回退到纯追踪。
+
+# v4.4
+
+相比 v3.4，[增广比例导引](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.4)（APN）改用视觉惯性数据估计靶标加速度，增广项默认关闭。
+
+# v4.5
+
+相比 v3.5，[零控脱靶量制导](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.5)（ZEM）结合视觉、IMU 和上一拍指令，预测飞镖最接近靶心时的偏差。
+
+# v4.6
+
+相比 v3.6，[模型预测控制](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.6)（MPC）改用视觉惯性估计的运动状态，并调整了末端速度和控制代价的权重。
+
+# v4.7
+
+相比 v3.7，[滑模制导](https://github.com/watermelonandlemon/RoboMaster-Mujoco-Simulation/tree/v4.7)（SMG）改用视觉惯性估计的当前视线，取消了依赖已知轨道边界的折返预测。
