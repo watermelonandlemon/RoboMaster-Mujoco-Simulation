@@ -1,0 +1,104 @@
+{
+  "release": "v5.0",
+  "source_schema": "rm01-features-v2",
+  "teacher": {
+    "version": "v4.8",
+    "profile": "lazy"
+  },
+  "sample_key": [
+    "scenario_id",
+    "control_tick"
+  ],
+  "metadata": [
+    "scenario_id",
+    "control_tick",
+    "sim_time_s",
+    "segment_id",
+    "prev_valid"
+  ],
+  "features": [
+    "f_time_s_norm",
+    "f_t_go_s_norm",
+    "f_speed_norm",
+    "f_distance_norm",
+    "f_closing_norm",
+    "f_los_rate_norm",
+    "f_bearing_x",
+    "f_bearing_y",
+    "f_bearing_z",
+    "f_los_rate_body_x",
+    "f_los_rate_body_y",
+    "f_los_rate_body_z",
+    "f_velocity_x",
+    "f_velocity_y",
+    "f_velocity_z",
+    "f_pixel_u_norm",
+    "f_pixel_v_norm",
+    "f_zem_x",
+    "f_zem_y",
+    "f_zem_z",
+    "f_zem_norm",
+    "f_prev_ax_norm",
+    "f_prev_ay_norm",
+    "f_prev_az_norm"
+  ],
+  "labels": [
+    "label_ax_norm",
+    "label_ay_norm",
+    "label_az_norm",
+    "label_tx_norm",
+    "label_ty_norm",
+    "label_tz_norm"
+  ],
+  "feature_definitions": {
+    "f_time_s_norm": "flight_time_s / 2.0",
+    "f_t_go_s_norm": "t_go_s / 3.0",
+    "f_speed_norm": "speed_mps / 30.0",
+    "f_distance_norm": "range_m / 30.0",
+    "f_closing_norm": "closing_mps / 30.0",
+    "f_los_rate_norm": "|los_rate_world_rad_s| / 2.0",
+    "f_bearing_x": "unit bearing, body x",
+    "f_bearing_y": "unit bearing, body y",
+    "f_bearing_z": "unit bearing, body z",
+    "f_los_rate_body_x": "los_rate_body_x / 2.0 (normalized by schema)",
+    "f_los_rate_body_y": "los_rate_body_y / 2.0 (normalized by schema)",
+    "f_los_rate_body_z": "los_rate_body_z / 2.0 (normalized by schema)",
+    "f_velocity_x": "velocity_world_x / 30.0",
+    "f_velocity_y": "velocity_world_y / 30.0",
+    "f_velocity_z": "velocity_world_z / 30.0",
+    "f_pixel_u_norm": "pixel_u / image_width",
+    "f_pixel_v_norm": "pixel_v / image_height",
+    "f_zem_x": "world ZEM x",
+    "f_zem_y": "world ZEM y",
+    "f_zem_z": "world ZEM z",
+    "f_zem_norm": "|ZEM|",
+    "f_prev_ax_norm": "previous_tick_sent_world_accel_x / 25.0",
+    "f_prev_ay_norm": "previous_tick_sent_world_accel_y / 25.0",
+    "f_prev_az_norm": "previous_tick_sent_world_accel_z / 25.0"
+  },
+  "label_normalization": {
+    "label_ax_norm, label_ay_norm, label_az_norm": "force components / 7.5 N",
+    "label_tx_norm, label_ty_norm, label_tz_norm": "torque components / 0.004 N m"
+  },
+  "scenario_columns": [
+    "split",
+    "scenario_id",
+    "family_id",
+    "mode",
+    "control_ticks",
+    "valid_rows",
+    "segments"
+  ],
+  "tick_columns": [
+    "split",
+    "scenario_id",
+    "control_tick",
+    "episode_frame",
+    "sim_time_s",
+    "tracking",
+    "label_valid",
+    "prev_valid",
+    "reset_executed",
+    "segment_id"
+  ]
+}
