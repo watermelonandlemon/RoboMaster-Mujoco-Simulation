@@ -1,10 +1,10 @@
-"""Configuration receipt for v4.6 finite-horizon linear MPC. No model files are read."""
+"""Configuration receipt for v4.7 sliding mode guidance. No model files are read."""
 
 from hashlib import sha256
 import json
 
 SCHEMA = "rm01-policy-identity-v1"
-BUILD = "RM01-v4.6"
+BUILD = "RM01-v4.7"
 
 
 def fingerprint(value):

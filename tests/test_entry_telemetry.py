@@ -24,7 +24,7 @@ import active
 @contextmanager
 def _tempdir():
     """Each synthetic run receives a unique disposable log directory."""
-    with TemporaryDirectory(prefix="v46-telemetry-") as folder:
+    with TemporaryDirectory(prefix="v47-telemetry-") as folder:
         yield Path(folder)
 
 
@@ -234,7 +234,7 @@ def test_record_laws_alone_includes_tracking_rows(tmp_path):
 
 
 @pytest.mark.parametrize("visible", [True, False])
-def test_v2_law_row_has_only_mpc_columns(tmp_path, visible):
+def test_v2_law_row_has_only_smg_columns(tmp_path, visible):
     folder = tmp_path / "v2"
     result = _run(
         tmp_path,
@@ -246,7 +246,7 @@ def test_v2_law_row_has_only_mpc_columns(tmp_path, visible):
         header, row = csv.reader(handle)
     assert header == [
         "scenario_id", "episode_id", "controller_id", "attempt_id", "control_tick",
-        "frame_id", "episode_frame", "sim_time_s", "law_mpc_x", "law_mpc_y", "law_mpc_z",
+        "frame_id", "episode_frame", "sim_time_s", "law_smg_x", "law_smg_y", "law_smg_z",
     ]
     assert len(row) == len(header)
     assert row[5:7] == ["3", "3"]
@@ -290,17 +290,16 @@ def test_config_records_version_algorithm_and_backend():
         assert len(dirs) == 1
         config = json.loads((dirs[0] / "config.json").read_text(encoding="utf-8"))
         assert config["version"] == active.VERSION
-        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "mpc"
+        assert config["algorithm"] == active.DEFAULT_ALGORITHM == "smg"
         assert config["effective_controller_config"]["look_at_enable"] is False
         assert "apn_target_accel_gain" not in config["effective_controller_config"]
-        mpc = {key: value for key, value in config["effective_controller_config"].items() if key.startswith("mpc_")}
-        assert mpc == {
-            "mpc_steps": 20,
-            "mpc_q_position": 0.3,
-            "mpc_q_velocity": 0.03,
-            "mpc_q_terminal_position": 1000000.0,
-            "mpc_q_terminal_velocity": 0.5,
-            "mpc_r_control": 1.5,
+        effective = config["effective_controller_config"]
+        assert not any(key.startswith(("mpc_", "terminal_")) for key in effective)
+        sliding = {key: value for key, value in effective.items() if key.startswith("sliding_")}
+        assert sliding == {
+            "sliding_lambda": 1.0,
+            "sliding_gain": 3.0,
+            "sliding_boundary_mps": 0.15,
         }
         assert config["algorithm_name"] == active.ALGORITHMS[config["algorithm"]]
         assert config["input_topics"] == ["dart/image", "dart/imu"]
@@ -308,15 +307,15 @@ def test_config_records_version_algorithm_and_backend():
         assert config["detection_backend"] in ("opencv", "numpy")
 
 
-@pytest.mark.parametrize("selector", [("--version", "v4.6"), ("--algo", "mpc")])
-def test_selector_records_v46_identity(tmp_path, selector):
+@pytest.mark.parametrize("selector", [("--version", "v4.7"), ("--algo", "smg")])
+def test_selector_records_v47_identity(tmp_path, selector):
     result = _run(tmp_path, [_imu_event(0.0)], argv=["active.py", *selector])
     assert result["exception"] is None and result["system_exit"] is None, result
     folder, = _log_dirs(tmp_path)
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == active.VERSION == "4.6"
-    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "mpc"
-    assert config["algorithm_name"] == active.ALGORITHMS["mpc"] == "有限时域线性 MPC（视觉惯性版）"
+    assert config["version"] == active.VERSION == "4.7"
+    assert config["algorithm"] == active.DEFAULT_ALGORITHM == "smg"
+    assert config["algorithm_name"] == active.ALGORITHMS["smg"] == "滑模制导 SMG（视觉惯性版）"
     assert config["input_topics"] == ["dart/image", "dart/imu"]
     assert config["forbidden_topics"] == ["dart/state", "dart/vision_gt"]
 
@@ -325,7 +324,7 @@ def test_version_listing_exits_without_creating_logs(tmp_path):
     result = _run(tmp_path, [], argv=["active.py", "--list-versions"])
     assert result["exception"] is None and result["system_exit"] == 0, result
     lines = result["stdout"].splitlines()
-    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.6", "mpc"]
+    assert len(lines) == 1 and lines[0].split()[:2] == ["v4.7", "smg"]
     assert not list(tmp_path.iterdir())
 
 
@@ -335,7 +334,7 @@ def test_version_listing_exits_without_creating_logs(tmp_path):
     ("v4.3", "pn"),
     ("v4.4", "apn"),
     ("v4.5", "zem"),
-    ("v4.7", "smg"),
+    ("v4.6", "mpc"),
 ])
 def test_unavailable_versions_and_algorithms_are_rejected(tmp_path, version, algorithm):
     for option, value in (("--version", version), ("--algo", algorithm)):
@@ -347,7 +346,7 @@ def test_unavailable_versions_and_algorithms_are_rejected(tmp_path, version, alg
 
 
 def test_reject_simulator_version_and_conflicting_selectors(tmp_path):
-    for args in (("--version", "v4.0"), ("--version", "v4.6", "--algo", "mpc")):
+    for args in (("--version", "v4.0"), ("--version", "v4.7", "--algo", "smg")):
         result = _run(tmp_path, [], argv=["active.py", *args])
         assert result["exception"] is None and result["system_exit"] == 2, result
         assert not list(tmp_path.iterdir())

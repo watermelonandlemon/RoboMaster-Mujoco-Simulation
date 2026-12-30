@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.6 有限时域线性 MPC 控制端，配合 v4.0 仿真端使用。只订阅 dart/image 与 dart/imu。
+"""v4.7 滑模制导 SMG 控制端，配合 v4.0 仿真端使用。只订阅 dart/image 与 dart/imu。
 
 v2 协议：决策前单一不可变输入快照；上一拍=上一控制拍最终发出的世界系加速度；
 按场景/回合身份重置；按回合内图像帧对齐控制拍；可选 v2 带身份 CSV 记录。
@@ -26,9 +26,9 @@ from event_log import recording
 from collector_end import CollectorEnd
 
 VERSIONS = {
-    "4.6": "mpc",
+    "4.7": "smg",
 }
-VERSION = "4.6"
+VERSION = "4.7"
 DEFAULT_ALGORITHM = VERSIONS[VERSION]
 
 IMAGE_MAX_AGE_S = 0.30
@@ -135,7 +135,7 @@ V2_LAW_COLUMNS = (
     "frame_id",
     "episode_frame",
     "sim_time_s",
-) + tuple(f"law_mpc_{axis}" for axis in "xyz")
+) + tuple(f"law_smg_{axis}" for axis in "xyz")
 
 V2_TELEMETRY_COLUMNS = (
     (
@@ -216,7 +216,7 @@ TICK_AUDIT_SCHEMA = {
         "shadow_generated": "reserved, always false",
         "policy_kind": "reserved, always null",
         "runtime_state_source/runtime_state_reset": "reserved, always null",
-        "low_speed_pp_fallback": "true when low speed selected pure pursuit instead of finite-horizon linear MPC",
+        "low_speed_pp_fallback": "true when low speed selected pure pursuit instead of sliding mode guidance",
         "sent_wrench": "six floats actually sent this tick",
     },
 }
@@ -303,7 +303,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     selector = parser.add_mutually_exclusive_group()
     selector.add_argument(
-        "--version", choices=["v" + key for key in VERSIONS], help="控制器版本（默认 v4.6）"
+        "--version", choices=["v" + key for key in VERSIONS], help="控制器版本（默认 v4.7）"
     )
     selector.add_argument(
         "--algo", choices=tuple(VERSIONS.values()), help="兼容旧调用，可用算法名代替版本号"
@@ -349,7 +349,7 @@ def parse_args(argv=None):
     )
     parser.add_argument("--record-tag", default="", help="旧版记录附加标签")
     parser.add_argument(
-        "--record-laws", metavar="PATH", default=None, help="记录当前有限时域线性 MPC 的三轴归一化输出、时间与标签"
+        "--record-laws", metavar="PATH", default=None, help="记录当前滑模制导 SMG 的三轴归一化输出、时间与标签"
     )
     parser.add_argument(
         "--record-v2",

@@ -39,7 +39,7 @@ def _make_estimator(speed=18.0, pitch=28.0, yaw=-15.0):
 
 
 def test_features_use_previous_tick_not_current_action():
-    controller = VisualGuidanceController("mpc", {})
+    controller = VisualGuidanceController("smg", {})
     estimator = _make_estimator()
     obs = _make_obs()
     previous = np.array([3.0, 4.0, 5.0])
@@ -56,7 +56,7 @@ def test_features_use_previous_tick_not_current_action():
 
 
 def test_reset_clears_previous_action_and_snapshot():
-    controller = VisualGuidanceController("mpc", {})
+    controller = VisualGuidanceController("smg", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.array([1.0, 2.0, 3.0]),
                        previous_valid=True)
@@ -68,8 +68,25 @@ def test_reset_clears_previous_action_and_snapshot():
 
 
 def test_fresh_episode_first_tick_uses_zero_previous():
-    controller = VisualGuidanceController("mpc", {})
+    controller = VisualGuidanceController("smg", {})
     estimator = _make_estimator()
     controller.compute(_make_obs(), estimator, 0.2, previous_world_accel=np.zeros(3),
                        previous_valid=False)
     assert np.allclose(controller.last_features[21:24], 0.0)
+
+
+def test_smg_preserves_unclipped_base_output_without_terminal_blend():
+    """短距离观测下仍使用滑模基础输出，保留 ZEM 诊断。"""
+    controller = VisualGuidanceController("smg", {"record_laws": True})
+    estimator = _make_estimator(speed=21.0)
+    estimator.acquire_age = DEFAULTS["acquire_warmup_ticks"]
+    obs = _make_obs()
+    obs["range_m"] = 2.0
+    audit = {}
+    controller.compute(obs, estimator, 0.2, diagnostics=audit)
+    assert audit["action_source"] == "law_executed"
+    assert not audit.get("low_speed_pp_fallback", False)
+    base, = controller.last_laws
+    assert 0.0 < np.linalg.norm(base) < DEFAULTS["max_accel_mps2"]
+    np.testing.assert_allclose(controller.last_sent_world_accel, base, rtol=0.0, atol=1e-12)
+    assert np.isclose(controller.last_features[20], np.linalg.norm(controller.last_features[17:20]))

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.6 视觉惯性有限时域线性 MPC 控制器。"""
+"""v4.7 视觉惯性滑模制导 SMG 控制器。"""
 import math
 import numpy as np
 
@@ -7,7 +7,7 @@ import numpy as np
 X_AXIS = np.array([1.0, 0.0, 0.0])
 
 ALGORITHMS = {
-    "mpc": "有限时域线性 MPC（视觉惯性版）",
+    "smg": "滑模制导 SMG（视觉惯性版）",
 }
 DEFAULTS = {
     # 视觉与执行器
@@ -50,9 +50,6 @@ DEFAULTS = {
     "range_gate_closing_mps": 60.0,
     "gate_memory_s": 0.5,
     "acquire_warmup_ticks": 2,
-    "terminal_blend_start_m": 8.0,
-    "terminal_blend_full_m": 3.0,
-    "terminal_deadband_m": 0.05,
     "natural_guard_enable": False,
     "natural_guard_deadband_m": 0.12,
     "natural_guard_full_m": 0.25,
@@ -65,12 +62,9 @@ DEFAULTS = {
     "pure_pursuit_max_gain": 8.0,
     "pure_pursuit_gravity_comp_gain": 1.0,  # 抵消纯追踪几何转弯的重力分量
     "gravity_world_mps2": (0.0, 0.0, -9.81),
-    "mpc_steps": 20,
-    "mpc_q_position": 0.3,
-    "mpc_q_velocity": 0.03,
-    "mpc_q_terminal_position": 1000000.0,
-    "mpc_q_terminal_velocity": 0.5,
-    "mpc_r_control": 1.5,
+    "sliding_lambda": 1.0,
+    "sliding_gain": 3.0,  # v4.7
+    "sliding_boundary_mps": 0.15,
 }
 SNAPSHOT_DIM = 24
 TICK_AUDIT_VERSION = "rm01-tick-audit-v1"
@@ -152,34 +146,6 @@ def _closest_approach_time(
         return float(dot(point, point))
 
     return min(candidates, key=miss_squared)
-
-
-def _mpc_gains(t_go, params):
-    """计算有限时域线性二次跟踪（LQT）增益。"""
-    steps = max(4, int(params["mpc_steps"]))
-    dt = t_go / steps
-    q0, q1 = params["mpc_q_position"], params["mpc_q_velocity"]
-    r = float(params["mpc_r_control"])
-    if not math.isfinite(r) or r <= 0.0:
-        raise ValueError("mpc_r_control 必须为有限正数")
-    p00, p01, p11 = params["mpc_q_terminal_position"], 0.0, params["mpc_q_terminal_velocity"]
-    if not all(math.isfinite(x) and x >= 0.0 for x in (q0, q1, p00, p11)):
-        raise ValueError("MPC 状态权重必须为非负有限数")
-    l0 = l1 = 0.0
-    b0, b1 = -0.5 * dt * dt, -dt
-    for _ in range(steps):
-        pb0, pb1 = p00 * b0 + p01 * b1, p01 * b0 + p11 * b1
-        h = r + b0 * pb0 + b1 * pb1
-        m0, m1 = pb0, dt * pb0 + pb1
-        f0, f1 = l0 - pb0, l1 - pb1
-        k0, k1, kd = m0 / h, m1 / h, (b0 * f0 + b1 * f1) / h
-        l0, l1 = f0 - m0 * kd, dt * f0 + f1 - m1 * kd
-        p00, p01, p11 = (
-            q0 + p00 - m0 * k0,
-            dt * p00 + p01 - m0 * k1,
-            q1 + dt * dt * p00 + 2 * dt * p01 + p11 - m1 * k1,
-        )
-    return k0, k1, kd
 
 
 class VisualGuidanceController:
@@ -284,20 +250,33 @@ class VisualGuidanceController:
             "a_prev": a_prev,
             "a_free": a_free,
             "zem": zem,
-            "terminal_accel": 2.0 * zem / max(t_go * t_go, 1e-6),
         }
 
     def _law(self, st):
         cfg = self.cfg
-        t_go = st["t_go"]
-        k0, k1, kd = _mpc_gains(t_go, cfg)
-        r_normal = proj(st["r"], st["vhat"])
-        v_normal = proj(st["v_rel"], st["vhat"])
-        d_normal = proj(st["a_t"] - st["a_free"], st["vhat"])
-        return proj(-(k0 * r_normal + k1 * v_normal + kd * d_normal), st["vhat"])
+        gravity = st["gravity"]
+        if st["closing"] <= 0.0:
+            return np.zeros(3)
+        # 上游在"靶只沿 Y 横移且接近轨道边界"时会把瞄准点预测到折返点；那需要靶的绝对 Y 与边界，
+        # 纯视觉拿不到，这里退化为直接用当前视线（固定靶/常规移动靶下与上游一致）。
+        s = proj(st["v_rel"], st["los"])
+        boundary = max(1e-6, float(cfg["sliding_boundary_mps"]))
+        switching = s * (1.0 / max(norm(s), boundary))
+        rel_free = st["a_t"] - gravity
+        u = (
+            proj(rel_free, st["los"])
+            + s * (st["closing"] / st["distance"] + float(cfg["sliding_lambda"]))
+            + switching * float(cfg["sliding_gain"])
+        )
+        alignment = dot(st["los"], st["vhat"])
+        if alignment > 0.2:
+            accel = u - st["los"] * (dot(u, st["vhat"]) / alignment)
+        else:
+            accel = proj(u, st["vhat"])
+        return proj(accel, st["vhat"])
 
     def law_stack(self, st):
-        """记录 MPC 基础律的输出，实际发送值另见逐拍日志。"""
+        """记录 SMG 基础律的输出，实际发送值另见逐拍日志。"""
         return np.asarray([self._law(st)], dtype=float)
 
     def snapshot_features(self, observation, estimator, time_s, st, previous_accel=None):
@@ -417,14 +396,7 @@ class VisualGuidanceController:
                 accel_world = self._law(st)
             if diagnostics is not None:
                 diagnostics["action_source"] = "law_executed"
-            start = float(self.cfg.get("terminal_blend_start_m", 6.0))
-            full = float(self.cfg.get("terminal_blend_full_m", 2.5))
-            weight = clamp((start - st["distance"]) / max(start - full, 1e-6), 0.0, 1.0)
-            if weight > 0.0:
-                terminal = np.asarray(st["terminal_accel"], dtype=float)
-                if norm(st["zem"]) <= float(self.cfg.get("terminal_deadband_m", 0.02)):
-                    terminal = np.zeros(3)
-                accel_world = (1.0 - weight) * accel_world + weight * terminal
+        # 滑模版和它的低速回退分支都不叠加末段混合。
         if bool(self.cfg.get("natural_guard_enable", True)):
             predicted_miss = norm(st["zem"])
             deadband = float(self.cfg.get("natural_guard_deadband_m", 0.12))
