@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""特征表结构与控制器决策前快照一致性。"""
+"""v2 字段 schema 与 v4.9 特征向量一致性测试。"""
 import sys
 from pathlib import Path
 
@@ -53,7 +53,7 @@ def test_guidance_feature_vector_matches_schema_order():
            "los_rate_body": np.array([0.01, 0.0, 0.0]), "range_m": 6.0,
            "range_rate_mps": -10.0, "range_rate_valid": True,
            "pixel": (320.0, 240.0), "image_size": (640, 480), "bbox": (315, 235, 10, 12)}
-    controller = VisualGuidanceController("ensemble", {})
+    controller = VisualGuidanceController("neuro", {})
     controller.compute(obs, est, 0.2, previous_world_accel=np.zeros(3), previous_valid=False)
     values = list(controller.last_features)
     assert len(values) == FEATURE_DIM

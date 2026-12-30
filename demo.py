@@ -11,8 +11,12 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from collections import Counter
+from hashlib import sha256
 
-from guidance import ENSEMBLE_PROFILE_NAMES, ENSEMBLE_PROFILES
+from guidance import DEFAULTS
+from neuro_policies import DEFAULT_MODEL, MODEL_DIR, MODEL_FILES, MODEL_ONLY
+from policy_identity import verify_identity
 
 ROOT = Path(__file__).resolve().parent
 PORT_OFFSET = 1060
@@ -21,7 +25,7 @@ DEFAULT_TARGET_SEED = 20261215
 
 def load_result(directory):
     with (directory / "summary.csv").open(encoding="utf-8-sig", newline="") as handle:
-        summary, = csv.DictReader(handle)
+        (summary,) = csv.DictReader(handle)
     if summary["target_mode"] != "random_moving" or summary["hit"] not in {"True", "False"}:
         raise ValueError("仿真结果缺少有效的移动靶命中判定")
     with (directory / "truth" / "episode_001.csv").open(encoding="utf-8-sig", newline="") as handle:
@@ -37,33 +41,55 @@ def load_result(directory):
     return final, f"命中 HIT    首次接触 {contact:.4f} s"
 
 
-def verify_controller(directory, profile="lazy"):
-    """检查本回合实际运行的控制端版本、算法和预设。"""
-    schema = json.loads((directory / "schema.json").read_text(encoding="utf-8"))
-    if not isinstance(schema, dict) or schema.get("version") != "4.8" or schema.get("algorithm") != "ensemble":
-        raise ValueError("演示需要 v4.8 综合制导控制端")
+def read_activity(directory, last_frame, model, mode):
+    """从本回合逐拍日志验证入口、实际加载的文件以及推理次数。"""
+
+    def metadata(name):
+        return json.loads((directory / name).read_text(encoding="utf-8"))
+
+    def records(name):
+        path = directory / name
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    schema = metadata("schema.json")
+    if schema.get("version") != "4.9" or schema.get("algorithm") != "neuro":
+        raise ValueError("演示需要 v4.9 neuro 控制端")
     cfg = schema.get("effective_controller_config")
-    if not isinstance(cfg, dict) or cfg.get("ensemble_profile") != profile:
-        raise ValueError(f"预设名称与请求的 {profile} 不一致")
-    for key, expected in ENSEMBLE_PROFILES[profile].items():
-        if cfg.get(key) != expected:
-            raise ValueError(f"{profile} 预设参数不一致，检查 {key}")
-
-
-def read_activity(directory, last_frame):
-    """根据逐拍记录统计实际执行综合制导的次数。"""
-    audit = directory / "tick_audit_v1.jsonl"
-    ticks = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
-    expected = range(0, last_frame + 1, 3)
-    if [row["frame_id"] for row in ticks] != list(expected):
+    filename = MODEL_FILES[model]
+    if not isinstance(cfg, dict) or cfg.get("neuro_policy_file") != filename:
+        raise ValueError("模型文件名与本次选择不一致")
+    requested = MODEL_ONLY if mode == "model" else DEFAULTS
+    if any(cfg.get(key) != requested[key] for key in MODEL_ONLY):
+        raise ValueError("控制模式与生效参数不一致")
+    ticks = records("tick_audit_v1.jsonl")
+    if [t["frame_id"] for t in ticks] != list(range(0, last_frame + 1, 3)):
         raise ValueError("控制拍记录缺失或顺序错误")
-    executed = 0
-    for row in ticks:
-        if row["algorithm"] != "ensemble" or row["low_speed_pp_fallback"] is not False:
-            raise ValueError("控制端版本或回退字段异常")
-        if row["action_source"] == "law_executed":
-            executed += 1
-    return len(ticks), executed
+    events = records("events_v3.jsonl")
+    finish = metadata("finish_v3.json")
+    if finish["status"] != "complete" or finish["issues"] or len(events) != len(ticks):
+        raise ValueError("回合日志不完整或存在异常")
+    for row, event in zip(ticks, events):
+        if row["algorithm"] != "neuro":
+            raise ValueError("逐拍记录算法与入口不一致")
+        for field in ("predict_called", "output_valid"):
+            if type(row[field]) is not bool or row[field] is not event[field]:
+                raise ValueError(f"逐拍日志与事件记录不符，检查 {field}")
+        if row["frame_id"] != event["frame_id"]:
+            raise ValueError("事件帧号与控制拍不一致")
+    receipt = verify_identity(metadata("run_v3.json"), finish, schema, events, ticks)
+    status = receipt["status"]
+    if status == "loaded":
+        actual = receipt["load"]
+        expected = MODEL_DIR / filename
+        if (
+            Path(actual["path"]).resolve() != expected.resolve()
+            or actual["sha256"] != sha256(expected.read_bytes()).hexdigest()
+        ):
+            raise ValueError("实际加载的模型文件与包内文件不符")
+    elif status != "not_loaded":
+        raise ValueError(f"模型读取异常，状态为 {status}")
+    branches = Counter(t["action_source"] for t in ticks)
+    return receipt, branches
 
 
 def stop(process):
@@ -72,25 +98,46 @@ def stop(process):
     process.wait()
 
 
-def run(sim, python, out, seed=DEFAULT_TARGET_SEED, profile="lazy"):
+def run(sim, python, out, seed=DEFAULT_TARGET_SEED, model=DEFAULT_MODEL, mode="hybrid"):
     marker = out / "shutdown.json"
     with ExitStack() as stack:
+
         def start(label, interpreter, entry, *args):
             log = stack.enter_context((out / f"{label}.log").open("xb"))
             process = subprocess.Popen(
                 [interpreter, "-X", "utf8", "-u", entry, *args, "--port-offset", str(PORT_OFFSET)],
-                cwd=out, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                cwd=out,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
             )
             stack.callback(stop, process)
             return process
 
-        # v4.0 natural_hit_table.json 中的一组仿真初值，五种预设共用同一场景。
+        # v4.0 natural_hit_table.json 中的一组仿真初值，两种模式使用同一场景。
         server = start(
-            "sim", python, sim / "main.py", "--headless", "--episodes", "1",
-            "--speed", "21.0", "--pitch", "19.537621",
-            "--target-mode", "random_moving", "--seed", str(seed), "--output-dir", "sim",
-            "--controller-entry", "active.py", "--controller-version", "v4.8",
-            "--controller-algorithm", "ensemble",
+            "sim",
+            python,
+            sim / "main.py",
+            "--headless",
+            "--episodes",
+            "1",
+            "--speed",
+            "21.0",
+            "--pitch",
+            "19.537621",
+            "--target-mode",
+            "random_moving",
+            "--seed",
+            str(seed),
+            "--output-dir",
+            "sim",
+            "--controller-entry",
+            "active.py",
+            "--controller-version",
+            "v4.9",
+            "--controller-algorithm",
+            "neuro",
         )
         deadline = time.monotonic() + 60
         while not (out / "sim" / "ready.json").is_file():
@@ -99,10 +146,21 @@ def run(sim, python, out, seed=DEFAULT_TARGET_SEED, profile="lazy"):
             time.sleep(0.05)
 
         client = start(
-            "client", sys.executable, ROOT / "active.py", "--profile", profile, "--handshake", "--record-v2",
-            "client", "--no-csv", "--shutdown-file", marker,
+            "client",
+            sys.executable,
+            ROOT / "active.py",
+            "--mode",
+            mode,
+            "--model",
+            model,
+            "--handshake",
+            "--record-v2",
+            "client",
+            "--no-csv",
+            "--shutdown-file",
+            marker,
         )
-        print(f"v4.0 + v4.8 ({profile})   正在运行一个随机移动靶回合……", flush=True)
+        print(f"v4.0 + v4.9 ({mode} / {model})   正在运行一个随机移动靶回合……", flush=True)
         deadline = time.monotonic() + 120
         while server.poll() is None:
             if client.poll() is not None:
@@ -116,27 +174,52 @@ def run(sim, python, out, seed=DEFAULT_TARGET_SEED, profile="lazy"):
         # 只在仿真结束后读取结果。通知控制端处理完最后一帧再关闭日志。
         final, result = load_result(out / "sim")
         temp = out / "shutdown.tmp"
-        temp.write_text(json.dumps({"simulator_return_code": 0, "final_frame_id": final}), encoding="utf-8")
+        temp.write_text(
+            json.dumps({"simulator_return_code": 0, "final_frame_id": final}), encoding="utf-8"
+        )
         temp.replace(marker)
         if client.wait(timeout=20):
             raise RuntimeError("控制端异常退出，请检查 client.log")
         if "fallback_zero" in (out / "sim.log").read_text(encoding="utf-8"):
             raise RuntimeError("本回合发生握手超时回退，请检查 sim.log")
-        total, executed = read_activity(out / "client", final)
-        verify_controller(out / "client", profile)
-        print(f"共 {total} 个控制拍，执行综合制导 {executed} 拍")
+        receipt, branches = read_activity(out / "client", final, model, mode)
+        print(
+            f"控制拍 {receipt['completed_ticks']}    模型状态 {receipt['status']}    "
+            f"实际调用 {receipt['predict_calls']}    有效输出 {receipt['valid_outputs']}"
+        )
+        print("实际分支    " + "  ".join(f"{k} × {v}" for k, v in branches.items()))
+        if not receipt["predict_calls"]:
+            print("本回合没有调用模型，不能将结果归因于模型。")
         return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sim", type=Path, help="已安装依赖的 v4.0 仿真端根目录")
-    parser.add_argument("--sim-python", type=Path, help="仿真端 Python，默认使用 v4.0 目录下的 .venv")
-    parser.add_argument("--seed", type=int, default=DEFAULT_TARGET_SEED,
-                        help="移动靶轨迹随机种子，默认 %(default)s 对应首页动图")
-    parser.add_argument("--profile", choices=ENSEMBLE_PROFILE_NAMES, default="lazy",
-                        help="综合制导预设，默认 %(default)s")
+    parser.add_argument(
+        "--sim-python", type=Path, help="仿真端 Python，默认使用 v4.0 目录下的 .venv"
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_TARGET_SEED,
+        help="移动靶轨迹随机种子，默认 %(default)s 对应首页动图",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("hybrid", "model"),
+        default="hybrid",
+        help="默认混合策略 hybrid 或单模型对照 model",
+    )
+    parser.add_argument(
+        "--model",
+        choices=tuple(MODEL_FILES),
+        default=DEFAULT_MODEL,
+        help="模型简称，默认 %(default)s",
+    )
     args = parser.parse_args()
+    if not (MODEL_DIR / MODEL_FILES[args.model]).is_file():
+        parser.error("模型文件缺失，请完整解压 v4.9 控制端")
     sim = args.sim.resolve()
     if not all((sim / name).is_file() for name in ("main.py", "headless.py", "model.xml")):
         parser.error("请指定含 main.py、headless.py 和 model.xml 的 v4.0 目录")
@@ -150,7 +233,7 @@ def main():
     print(f"演示记录    {out}", flush=True)
     print(f"移动靶种子  {args.seed}", flush=True)
     try:
-        print(run(sim, python, out, args.seed, args.profile))
+        print(run(sim, python, out, args.seed, args.model, args.mode))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"演示未完成    {error}\n")
 

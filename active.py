@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v4.8 综合制导 控制端，配合 v4.0 仿真端使用。只订阅 dart/image 与 dart/imu。
-
-v2 协议：决策前单一不可变输入快照；上一拍=上一控制拍最终发出的世界系加速度；
-按场景/回合身份重置；按回合内图像帧对齐控制拍；可选 v2 带身份 CSV 记录。
-"""
+"""v4.9 视觉惯性控制端。搭配 v4.0 仿真端，只订阅 dart/image 和 dart/imu。"""
 import argparse
 import csv
 from contextlib import ExitStack
@@ -19,21 +15,15 @@ import numpy as np
 from sensor_v2 import MeasurementClock as _MeasurementClock
 from simulator_link import SensorSubscriber, ForcePublisher, TOPIC_IMAGE, TOPIC_IMU
 from vision_imu import VisualInertialEstimator, qrot
-from guidance import (
-    ALGORITHMS, DEFAULTS, ENSEMBLE_PROFILE_NAMES, TICK_AUDIT_VERSION,
-    VisualGuidanceController,
-)
+from guidance import ALGORITHMS, DEFAULTS, TICK_AUDIT_VERSION, VisualGuidanceController
+from neuro_policies import DEFAULT_MODEL, MODEL_FILES, MODEL_DIR, MODEL_ONLY
 from feature_schema import FEATURE_NAMES, SCHEMA_VERSION
 from sim_time import checked_seconds, elapsed_s, signed_delta_s
 from event_log import recording
 from collector_end import CollectorEnd
 
-VERSIONS = {
-    "4.8": "ensemble",
-}
-VERSION = "4.8"
-DEFAULT_ALGORITHM = VERSIONS[VERSION]
-
+VERSION = "4.9"
+DEFAULT_ALGORITHM = "neuro"
 IMAGE_MAX_AGE_S = 0.30
 # The stale-IMU threshold is evaluated against image/IMU simulation timestamps.
 IMU_MAX_AGE_SIM_S = 0.30
@@ -163,6 +153,8 @@ V2_TELEMETRY_COLUMNS = (
     + ("fx_N", "fy_N", "fz_N", "mx_Nm", "my_Nm", "mz_Nm")
 )
 
+LAW_NAMES = ("pp", "lead", "pn", "apn", "zem", "mpc", "smg")
+
 
 def _blank(value):
     return "" if value is None else value
@@ -207,23 +199,26 @@ TICK_AUDIT_SCHEMA = {
         "image_time_s": "simulation time of the image used for this control tick",
         "status": "control status computed this tick",
         "tracking": "true only when target tracked and control computed",
-        "algorithm": "algorithm resolved from the selected version",
+        "algorithm": "active.py --algo value",
         "episode_start_reason": "reason of a reset that happened between ticks (episode start or pre-tick reset), or null",
         "reset_reason": "reason of a reset actually executed in this tick, or null",
         "reset_executed": "true when this tick actually executed a reset action",
         "compute_called": "true when controller.compute was called this tick",
         "age_before_s": "max(0, image_time_s - entry.last_track_sim_time_s), or null without prior track",
         "previous_valid_to_compute/previous_world_accel_to_compute": "actual previous values passed to compute; null when compute was not called",
-        "forward_entered/predict_called/output_valid/expert_full": "reserved flags, always false",
-        "blend": "reserved, always null",
+        "forward_entered": "true when guidance._neuro_forward was entered",
+        "predict_called": "true right before the real neuro_policies.predict call",
+        "output_valid": "true when predict returned six finite values this tick",
+        "expert_full": "full expert branch flag; see action_source for the actual branch",
+        "blend": "expert blend weight actually used, or null when not applicable",
         "law_skipped": "true when the guidance law was skipped (short range, low speed, warmup) while tracking",
-        "action_source": "law_executed/law_skipped/hold_last/zero_command/zero_control",
-        "torque_source": "look_at | zero",
-        "torque_fresh": "reserved, always null",
-        "shadow_generated": "reserved, always false",
-        "policy_kind": "reserved, always null",
-        "runtime_state_source/runtime_state_reset": "reserved, always null",
-        "low_speed_pp_fallback": "always false for ensemble",
+        "action_source": "authoritative action source: law_executed/law_skipped/pure_network/hybrid_network_expert/expert_only/network_removed_expert/expert_moving_latched/expert_fallback_no_policy/expert_fallback_no_observation/hold_last/zero_command/zero_control",
+        "torque_source": "network | look_at | zero",
+        "torque_fresh": "for torque_source=network: true when produced this tick, false when a previous tick's stored network torque was reused; null otherwise",
+        "shadow_generated": "true when the v4.8 shadow action was generated this tick",
+        "policy_kind": "loaded policy kind or null",
+        "runtime_state_source/runtime_state_reset": "recurrent policy state carried or reset before this predict",
+        "low_speed_pp_fallback": "true when the non-neuro low-speed pure-pursuit fallback branch ran",
         "sent_wrench": "six floats actually sent this tick",
     },
 }
@@ -297,8 +292,6 @@ def _parse_set(items):
         if "=" not in item:
             raise SystemExit(f"--set 必须为 KEY=VALUE：{item}")
         key, value = item.split("=", 1)
-        if key not in DEFAULTS and key != "record_laws":
-            raise SystemExit(f"不支持的配置项 {key}")
         try:
             overrides[key] = json.loads(value)
         except json.JSONDecodeError:
@@ -307,16 +300,19 @@ def _parse_set(items):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    selector = parser.add_mutually_exclusive_group()
-    selector.add_argument(
-        "--version", choices=["v" + key for key in VERSIONS], help="控制器版本（默认 v4.8）"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", choices=["v" + VERSION], default="v" + VERSION)
+    parser.add_argument("--algo", choices=[DEFAULT_ALGORITHM], default=DEFAULT_ALGORITHM)
+    parser.add_argument("--list-versions", action="store_true", help="显示本控制端版本")
+    parser.add_argument("--list-models", action="store_true", help="列出随包模型及文件名")
+    parser.add_argument(
+        "--model", choices=tuple(MODEL_FILES), help=f"选择模型，默认 {DEFAULT_MODEL}"
     )
-    selector.add_argument(
-        "--algo", choices=tuple(VERSIONS.values()), help="兼容旧调用，可用算法名代替版本号"
-    )
-    selector.add_argument(
-        "--list-versions", action="store_true", help="列出可用版本后退出，不启动通信"
+    parser.add_argument(
+        "--mode",
+        choices=("hybrid", "model"),
+        default="hybrid",
+        help="hybrid 为默认混合策略，model 为单模型对照",
     )
     parser.add_argument("--launch-speed", type=float, default=DEFAULTS["launch_speed_mps"])
     parser.add_argument("--launch-yaw", type=float, default=DEFAULTS["launch_yaw_deg"])
@@ -352,11 +348,11 @@ def parse_args(argv=None):
         "--record-features",
         metavar="PATH",
         default=None,
-        help="旧版特征与执行动作 CSV（兼容列重复记录执行动作）",
+        help="旧版 f00..f23 特征 + 执行/专家动作 CSV（历史兼容）",
     )
     parser.add_argument("--record-tag", default="", help="旧版记录附加标签")
     parser.add_argument(
-        "--record-laws", metavar="PATH", default=None, help="记录当前综合制导 的三轴归一化输出、时间与标签"
+        "--record-laws", metavar="PATH", default=None, help="旧版七律 CSV（历史兼容）"
     )
     parser.add_argument(
         "--record-v2",
@@ -381,32 +377,41 @@ def parse_args(argv=None):
         default=0,
         help="UDP 端口偏移（默认 0）；并行分片时使用 10 的倍数",
     )
-    parser.add_argument(
-        "--profile", choices=ENSEMBLE_PROFILE_NAMES, help="选择 v4.8 综合制导预设，默认 lazy"
-    )
-    parser.add_argument("--list-profiles", action="store_true", help="列出五种预设后退出")
     args = parser.parse_args(argv)
-    if args.list_profiles:
-        for name in ENSEMBLE_PROFILE_NAMES:
-            print(name)
-        parser.exit()
     if args.list_versions:
-        for version, algorithm in VERSIONS.items():
-            print(f"v{version}  {algorithm:16}  {ALGORITHMS[algorithm]}")
+        print(f"v{VERSION}  {DEFAULT_ALGORITHM}  {ALGORITHMS[DEFAULT_ALGORITHM]}")
         parser.exit()
-    if args.algo:
-        args.version = next(key for key, value in VERSIONS.items() if value == args.algo)
-    else:
-        args.version = args.version[1:] if args.version else VERSION
-        args.algo = VERSIONS[args.version]
-    args.overrides = _parse_set(args.set)
-    legacy = args.overrides.get("ensemble_profile", DEFAULTS["ensemble_profile"])
-    if legacy not in ENSEMBLE_PROFILE_NAMES:
-        parser.error(f"未知 ensemble_profile {legacy!r}，可选 {ENSEMBLE_PROFILE_NAMES}")
-    if args.profile is not None and "ensemble_profile" in args.overrides and args.profile != legacy:
-        parser.error("--profile 与 --set ensemble_profile 的预设名称冲突")
-    args.profile = args.profile or legacy
-    args.overrides["ensemble_profile"] = args.profile
+    if args.list_models:
+        for name, filename in MODEL_FILES.items():
+            flag = " (默认)" if name == DEFAULT_MODEL else ""
+            print(f"{name:10}  models/{filename}{flag}")
+        parser.exit()
+
+    supplied = _parse_set(args.set)
+    unknown = set(supplied).difference(DEFAULTS)
+    if unknown:
+        parser.error(f"未知配置项 {sorted(unknown)}")
+    # 保留旧版文件名选择方式，同一次运行只允许一个明确的模型。
+    if "neuro_policy_file" in supplied:
+        filename = supplied["neuro_policy_file"]
+        selected = next((n for n, f in MODEL_FILES.items() if f == filename), None)
+        if selected is None:
+            parser.error("请选择 --list-models 中的文件名，或通过 --model 指定简称")
+        if args.model is not None and args.model != selected:
+            parser.error("--model 与 neuro_policy_file 指定了不同的文件")
+        args.model = selected
+    args.model = args.model or DEFAULT_MODEL
+    filename = MODEL_FILES[args.model]
+    if not args.zero_control and not (MODEL_DIR / filename).is_file():
+        parser.error(f"缺少模型文件 models/{filename}，请完整解压控制端")
+    if args.mode == "model":
+        if args.zero_control:
+            parser.error("--mode model 与 --zero-control 冲突")
+        for key, value in MODEL_ONLY.items():
+            if key in supplied and supplied[key] != value:
+                parser.error(f"--mode model 与 --set {key} 冲突")
+        supplied.update(MODEL_ONLY)
+    args.overrides = {**supplied, "neuro_policy_file": filename}
     return args
 
 
@@ -423,7 +428,7 @@ def main():
             sys.exit(2)
     if args.record_v2:
         Path(args.record_v2).mkdir(parents=True, exist_ok=False)
-    with recording(run_dir, args, args.version, DETECTION_BACKEND) as journal, ExitStack() as files:
+    with recording(run_dir, args, VERSION, DETECTION_BACKEND) as journal, ExitStack() as files:
         return _run(args, run_dir, journal, files)
 
 
@@ -442,7 +447,7 @@ def _run(args, run_dir, journal, files):
             "launch_roll_deg": args.launch_roll,
             "min_area_px": args.min_area,
             "launch_position_world_m": tuple(args.launch_position),
-            "look_at_enable": False,
+            "look_at_enable": (args.algo == "pure_pursuit"),
         }
     )
     overrides.update(args.overrides)
@@ -465,7 +470,9 @@ def _run(args, run_dir, journal, files):
     if not args.zero_control:
         controller = VisualGuidanceController(args.algo, overrides)
     if journal is not None:
-        journal.bind_policy(args.algo, controller.cfg if controller is not None else None)
+        trace = journal.bind_policy(args.algo, controller.cfg if controller is not None else None)
+        if controller is not None and args.algo == "neuro":
+            controller._policy_reader = trace.load
     controller_id = args.controller_id or args.algo
 
     record_handle = None
@@ -521,7 +528,6 @@ def _run(args, run_dir, journal, files):
                 {
                     "schema_version": SCHEMA_VERSION,
                     "features": list(FEATURE_NAMES),
-                    "laws_columns": list(V2_LAW_COLUMNS),
                     "identity": [
                         "scenario_id",
                         "episode_id",
@@ -533,7 +539,7 @@ def _run(args, run_dir, journal, files):
                     ],
                     "controller_id": controller_id,
                     "algorithm": args.algo,
-                    "version": args.version,
+                    "version": VERSION,
                     "runtime_events": "runtime_events.jsonl; per-control timing/reset diagnostics",
                     "tick_audit": TICK_AUDIT_SCHEMA,
                     "event_log": journal.link,
@@ -604,7 +610,7 @@ def _run(args, run_dir, journal, files):
         (run_dir / "config.json").write_text(
             json.dumps(
                 {
-                    "version": args.version,
+                    "version": VERSION,
                     "algorithm": args.algo,
                     "algorithm_name": ALGORITHMS[args.algo],
                     "controller_id": controller_id,
@@ -634,8 +640,8 @@ def _run(args, run_dir, journal, files):
         writer.writeheader()
         logfile.flush()
 
-    mode_name = "zero_control" if args.zero_control else f"{ALGORITHMS[args.algo]} ({args.profile})"
-    print(f"[{args.version}] {mode_name} | inputs: dart/image + dart/imu only", flush=True)
+    mode_name = "zero_control" if args.zero_control else f"{args.mode} / {args.model}"
+    print(f"[{VERSION}] {mode_name} | inputs: dart/image + dart/imu only", flush=True)
     print(
         f"[Init prior] position={tuple(round(x, 3) for x in args.launch_position)} "
         f"speed={args.launch_speed:.2f} m/s yaw={args.launch_yaw:.2f}° pitch={args.launch_pitch:.2f}°",
@@ -689,23 +695,51 @@ def _run(args, run_dir, journal, files):
             if feature_values is not None
             else [""] * len(FEATURE_NAMES)
         )
-        # v4.8 不调用网络，跟踪拍的标签取实际发出的归一化指令。
-        if controller is None:
-            source = "zero_control"
-        elif tracking:
-            source = args.algo
+        raw = getattr(controller, "last_network_raw", None) if controller is not None else None
+        # 旧版 network_called 表示存在缓存。本拍真实调用见 tick_audit_v1 的 predict_called。
+        network = [_fmt(float(v)) for v in raw] if raw is not None else [""] * 6
+        if controller is not None:
+            source = (
+                (getattr(controller, "last_action_source", "") or args.algo)
+                if tracking
+                else ("hold_last" if wrench != ZERO else "zero_command")
+            )
         else:
-            source = "hold_last" if wrench != ZERO else "zero_command"
-        network = [""] * 6 + ["0", "0", source]
+            source = "zero_control"
+        network += [
+            "1" if raw is not None else "0",
+            (
+                _fmt(float(getattr(controller, "last_policy_blend", 0.0)))
+                if controller is not None
+                else "0"
+            ),
+            source,
+        ]
+        label = [""] * 6
+        label_valid = "0"
+        label_source = ""
+        if controller is not None and tracking:
+            shadow = getattr(controller, "last_shadow_action", None)
+            if shadow is not None:
+                label = [_fmt(float(v)) for v in shadow] + ["0", "0", "0"]
+                label_valid = "1"
+                label_source = "v48_shadow_readonly"
+            elif args.algo == "ensemble":
+                label = [
+                    _fmt(float(wrench[0]) / record_force_scale),
+                    _fmt(float(wrench[1]) / record_force_scale),
+                    _fmt(float(wrench[2]) / record_force_scale),
+                    _fmt(float(wrench[3]) / record_torque_scale),
+                    _fmt(float(wrench[4]) / record_torque_scale),
+                    _fmt(float(wrench[5]) / record_torque_scale),
+                ]
+                label_valid = "1"
+                label_source = "ensemble_executed"
+        label += [label_valid, label_source]
         sent_norm = [
             float(wrench[k]) / (record_force_scale if k < 3 else record_torque_scale)
             for k in range(6)
         ]
-        label_source = "ensemble_executed" if controller is not None and tracking else ""
-        label = (
-            [_fmt(v) for v in sent_norm] + ["1", label_source]
-            if label_source else [""] * 6 + ["0", ""]
-        )
         sent = [_fmt(v) for v in sent_norm] + [_fmt(float(x)) for x in wrench]
         row = ids + features + network + label + sent
         handle, csv_writer = v2["features_v2.csv"]
@@ -1073,12 +1107,20 @@ def _run(args, run_dir, journal, files):
                                 / (record_force_scale if k < 3 else record_torque_scale)
                                 for k in range(6)
                             ]
-                            # Older CSV readers expect two copies of the six action columns.
+                            shadow = getattr(controller, "last_shadow_action", None)
+                            if shadow is None:
+                                expert = list(executed)
+                            else:
+                                expert = [
+                                    float(shadow[0]),
+                                    float(shadow[1]),
+                                    float(shadow[2]),
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                ]
                             values = (
-                                [float(v) for v in feats]
-                                + executed
-                                + executed
-                                + [float(image_time)]
+                                [float(v) for v in feats] + executed + expert + [float(image_time)]
                             )
                             record_handle.write(
                                 ",".join(f"{v:.6f}" for v in values) + f",{args.record_tag}\n"
@@ -1182,7 +1224,13 @@ def _run(args, run_dir, journal, files):
                         )
                         runtime_events_handle.flush()
                     if journal:
-                        journal.tick(tick_diag, tick_imu, trace, False, recorded_label)
+                        journal.tick(
+                            tick_diag,
+                            tick_imu,
+                            trace,
+                            getattr(controller, "last_network_raw", None) is not None,
+                            recorded_label,
+                        )
                     pending_reset_reason = None
                     last_sent_frame_id = event["frame_id"]
                     if wrench is not ZERO:
